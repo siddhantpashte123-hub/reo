@@ -298,20 +298,20 @@ async function ask(question, { defaultValue = '', mask = false } = {}) {
     const stdin = process.stdin;
     const wasRaw = stdin.isRaw;
     let buf = '';
+    const render = () => {
+      // redraw a single line: prompt + (masked) buffer
+      process.stdout.write('\r\x1b[2K' + prompt + (mask ? '•'.repeat(buf.length) : buf));
+    };
     process.stdout.write(prompt);
     stdin.setRawMode(true);
     stdin.resume();
 
-    const draw = () => {
-      process.stdout.write('\r\x1b[2K' + prompt + (mask ? '•'.repeat(buf.length) : buf));
-    };
-
-    const finish = (value) => {
+    const finish = () => {
       stdin.removeListener('data', onData);
       stdin.setRawMode?.(wasRaw || false);
       stdin.pause();
       process.stdout.write('\n');
-      resolve((value === undefined ? buf : value).trim() || defaultValue);
+      resolve(buf.trim() || defaultValue);
     };
 
     const onData = (chunk) => {
@@ -327,13 +327,18 @@ async function ask(question, { defaultValue = '', mask = false } = {}) {
           return finish();
         } else if (key === 'space') {
           buf += ' ';
-          draw();
+          render();
         } else if (key.startsWith('char:')) {
           const ch = key.slice(5);
-          if (ch === '\u007f' || ch === '\b') buf = buf.slice(0, -1);
-          else if (ch === '\u0004') return finish();
-          else if (ch >= ' ') buf += ch;
-          draw();
+          if (ch === '\u007f' || ch === '\b') {
+            buf = buf.slice(0, -1);
+            render();
+          } else if (ch === '\u0004') {
+            return finish();
+          } else if (ch >= ' ') {
+            buf += ch;
+            render();
+          }
         }
       }
     };

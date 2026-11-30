@@ -33,19 +33,21 @@ const PROVIDERS = {
   gemini: {
     id: 'gemini',
     label: 'Google Gemini',
-    tagline: 'Free tier: 1,500 req/day · 1M context · no card needed.',
+    tagline: 'Free: 1,500 req/day · 1M context · no card. Best for agents.',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
     keyEnv: 'GEMINI_API_KEY',
     keyHint: 'Free key from aistudio.google.com/api-keys (no payment method)',
-    keyPrefix: 'AIza',
+    // new keys look like "AQ.Ab8RN6…"; older ones start with "AIza"
+    keyPrefix: '',
     docs: 'https://aistudio.google.com/api-keys',
     supportsTools: true,
     // Gemini ids change often; `reo models` always asks the live endpoint.
+    // "-latest" aliases survive Google's model retirements; pinned ids
+    // (e.g. gemini-2.5-flash) now 404 for new projects.
     models: [
-      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (free, recommended)', recommended: true },
-      { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite (free, fastest)' },
-      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (free, smarter/slower)' },
-      { id: 'gemini-3-flash', label: 'Gemini 3 Flash (if available)' },
+      { id: 'gemini-flash-latest', label: 'Gemini Flash (latest, free, recommended)', recommended: true },
+      { id: 'gemini-flash-lite-latest', label: 'Gemini Flash-Lite (latest, fastest)' },
+      { id: 'gemini-pro-latest', label: 'Gemini Pro (latest, smarter/slower)' },
       { id: 'custom', label: 'Other — type any model id from `reo models`' },
     ],
   },
@@ -106,7 +108,7 @@ const PROVIDERS = {
   },
 };
 
-const ORDER = ['groq', 'gemini', 'openrouter', 'openai', 'custom'];
+const ORDER = ['gemini', 'groq', 'openrouter', 'openai', 'custom'];
 
 function getProvider(id) {
   return PROVIDERS[id] || null;

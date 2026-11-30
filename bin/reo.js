@@ -272,14 +272,14 @@ async function main() {
         )
       );
       ui.blank();
-      ui.info('Switch with: reo model <id>');
+      ui.info('Switch with: reo model <id>   ·   auto-pick a working one: reo heal');
       ui.blank();
       return;
     }
 
     case 'heal':
     case 'fix-model': {
-      const { resolveClient, pickWorkingModel } = require('../src/llm');
+      const { resolveClient, findVerifiedModel } = require('../src/llm');
       const { updateConfig, rememberModel, lastGoodModel } = require('../src/config');
       let client;
       try {
@@ -288,14 +288,17 @@ async function main() {
         ui.error(e.message, e.hint);
         process.exit(1);
       }
-      const sp = ui.createSpinner('looking for a model that works with your key').start();
-      const pick = await pickWorkingModel(client, { prefer: lastGoodModel(client.providerId) });
+      const sp = ui.createSpinner('testing models that exist on your key').start();
+      const found = await findVerifiedModel(client, { prefer: lastGoodModel(client.providerId), limit: 3 });
       sp.stop();
-      if (!pick.model) {
+      if (!found.model) {
         ui.error('No working model found on this key.');
+        for (const t of found.tried || []) console.log('    ' + theme.faint(t.id + ' → ' + t.error));
+        if (found.available?.length) ui.info('Available ids: ' + found.available.slice(0, 10).join(', '));
         ui.info('Run `reo models` to inspect, or `reo setup` to change provider.');
         process.exit(1);
       }
+      const pick = found;
       updateConfig({ model: pick.model });
       rememberModel(client.providerId, pick.model);
       ui.success(`Model set to ${theme.text(pick.model)} ${theme.faint('(' + pick.source + ')')}`);

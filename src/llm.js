@@ -7,6 +7,7 @@
 const { getProvider } = require('./providers');
 const { readConfig, getSecret } = require('./config');
 const { VERSION } = require('./version');
+const { normalizeModelId, toChatModels, isChatModel } = require('./models');
 
 class ReoError extends Error {
   constructor(message, { hint, status, retryable = false, code, detail, retryAfter } = {}) {
@@ -35,7 +36,7 @@ function resolveClient(overrides = {}) {
     getSecret(provider.keyEnv) ||
     (cfg.apiKey && cfg.apiKey);
   const baseUrl = overrides.baseUrl || cfg.baseUrl || provider.baseUrl;
-  const model = overrides.model || cfg.model || '';
+  const model = normalizeModelId(overrides.model || cfg.model || '');
 
   if (!apiKey && providerId !== 'custom') {
     throw new ReoError(`Missing API key for ${provider.label}.`, {
@@ -373,10 +374,25 @@ async function listRemoteModels(client) {
     if (!res.ok) throw new Error(String(res.status));
     const json = await res.json();
     const arr = Array.isArray(json.data) ? json.data : Array.isArray(json.models) ? json.models : [];
-    return arr.map((m) => (typeof m === 'string' ? m : m.id)).filter(Boolean);
+    const ids = arr.map((m) => (typeof m === 'string' ? m : m.id)).filter(Boolean);
+    return toChatModels(ids);
   } catch {
     return [];
   }
+}
+
+/**
+ * Some providers reject ids they just told us about, or expose sub-ids that
+ * aren't usable in /chat/completions. Drop the ones that can't work, in order
+ * of likelihood, so auto-heal doesn't burn its retries on doomed ids.
+ */
+function rankModelCandidates(available, { prefer } = {}) {
+  const list = toChatModels(available);
+  if (prefer) {
+    const exact = list.find((id) => id.toLowerCase() === String(prefer).toLowerCase());
+    if (exact) return [exact, ...list.filter((id) => id !== exact)];
+  }
+  return list;
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -386,15 +402,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * then whatever /models says exists. Returns { model, source, available }.
  */
 async function pickWorkingModel(client, { prefer } = {}) {
-  const available = await listRemoteModels(client);
+  const raw = await listRemoteModels(client);
+  const available = rankModelCandidates(raw, { prefer });
   const lower = available.map((m) => m.toLowerCase());
-  const has = (id) => lower.includes(String(id).toLowerCase());
+  const has = (id) => lower.includes(normalizeModelId(id).toLowerCase());
 
-  if (prefer && has(prefer)) return { model: prefer, available, source: 'preferred' };
+  if (prefer && has(prefer)) return { model: normalizeModelId(prefer), available, source: 'preferred' };
 
   const curated = (client.provider.models || []).filter((m) => m.id !== 'custom');
   const exact = curated.filter((m) => has(m.id));
-  if (exact.length) return { model: exact[0].id, available, source: 'curated' };
+  if (exact.length) return { model: normalizeModelId(exact[0].id), available, source: 'curated' };
 
   // fuzzy: same family as what the user picked (llama-3.3 -> llama)
   const family = (prefer || client.model || '').split(/[-/:]/)[0].toLowerCase();
@@ -405,8 +422,32 @@ async function pickWorkingModel(client, { prefer } = {}) {
   return { model: null, available, source: 'none' };
 }
 
+/**
+ * Ask the provider which ids work by actually calling chat on them.
+ * Returns the first that answers, so we never save a doomed model.
+ */
+async function findVerifiedModel(client, { prefer, limit = 3 } = {}) {
+  const ranked = rankModelCandidates(await listRemoteModels(client), { prefer });
+  if (!ranked.length) return { model: null, tried: [], available: [] };
+  const tried = [];
+  for (const id of ranked.slice(0, limit)) {
+    try {
+      await chatOnce({ client: { ...client, model: id }, messages: [{ role: 'user', content: 'ping' }], maxTokens: 4 });
+      return { model: id, tried, available: ranked, verified: true };
+    } catch (e) {
+      tried.push({ id, error: e.message, status: e.status, code: e.code });
+      // auth/network problems won't be fixed by another model
+      if (e.status === 401 || e.status === 403 || e.code === 'network') break;
+    }
+  }
+  return { model: null, tried, available: ranked };
+}
+
 module.exports = {
   MAX_AUTO_WAIT,
+  normalizeModelId,
+  rankModelCandidates,
+  findVerifiedModel,
   pickWait,
   resolveClient,
   streamChat,
