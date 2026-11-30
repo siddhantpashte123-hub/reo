@@ -9,14 +9,15 @@ const { readConfig, getSecret } = require('./config');
 const { VERSION } = require('./version');
 
 class ReoError extends Error {
-  constructor(message, { hint, status, retryable = false, code, detail } = {}) {
+  constructor(message, { hint, status, retryable = false, code, detail, retryAfter } = {}) {
     super(message);
     this.name = 'ReoError';
     this.hint = hint;
     this.status = status;
     this.retryable = retryable;
-    this.code = code; // 'model_not_found' | 'bad_base_url' | ...
+    this.code = code; // 'model_not_found' | 'bad_base_url' | 'rate_limit' | ...
     this.detail = detail; // provider's own words
+    this.retryAfter = retryAfter ?? null; // seconds the provider asked us to wait
   }
 }
 
@@ -126,11 +127,23 @@ function explainHttpError(status, body, ctx = {}) {
     });
   }
   if (status === 429) {
-    return new ReoError('Rate limit hit (HTTP 429).', {
-      hint: 'Free tiers throttle. Wait a few seconds, switch model, or add billing at your provider.',
-      status,
-      retryable: true,
-    });
+    const retryAfter = Number(ctx.retryAfter);
+    const wait = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.ceil(retryAfter) : null;
+    const err = new ReoError(
+      wait ? `Rate limit hit (HTTP 429) — provider wants ${wait}s.` : 'Rate limit hit (HTTP 429).',
+      {
+        hint:
+          'Free tiers throttle per minute AND per day (Groq: 8K tokens/min, 200K/day).\n' +
+          'Smaller tasks, a smaller model, or another provider (Gemini free tier) fixes it.\n' +
+          'Tip: `reo setup` → Google Gemini (1,500 requests/day, free).',
+        status,
+        retryable: true,
+        code: 'rate_limit',
+        detail: said || undefined,
+        retryAfter: wait,
+      }
+    );
+    return err;
   }
   if (status >= 500) {
     return new ReoError(`Provider is having trouble (HTTP ${status}).`, {
@@ -140,6 +153,17 @@ function explainHttpError(status, body, ctx = {}) {
     });
   }
   return new ReoError(`Request failed (HTTP ${status}): ${snippet}`, { status });
+}
+
+// Longest we will sit and wait for a provider before handing control back.
+const MAX_AUTO_WAIT = 65; // seconds
+
+/** How long to wait before retrying: provider's retry-after, else backoff+jitter. */
+function pickWait(err, attempt) {
+  const asked = Number(err && err.retryAfter);
+  const jitter = Math.random() * 1.5;
+  if (Number.isFinite(asked) && asked > 0) return Math.min(asked + 1, MAX_AUTO_WAIT);
+  return Math.min(2 ** attempt + jitter, 20);
 }
 
 /** Very small SSE line reader over a fetch Response body stream. */
@@ -173,7 +197,17 @@ async function* sseEvents(response) {
  * onDelta(text), onToolCallDelta(index, {id, name, argumentsChunk})
  * Returns { text, toolCalls: [{id, type:'function', function:{name, arguments}}], usage, finishReason }
  */
-async function streamChat({ messages, tools, client, signal, onDelta, onReasoning, onToolCallDelta, maxRetries = 3 }) {
+async function streamChat({
+  messages,
+  tools,
+  client,
+  signal,
+  onDelta,
+  onReasoning,
+  onToolCallDelta,
+  onRetry,
+  maxRetries = 3,
+}) {
   const body = {
     model: client.model,
     messages,
@@ -204,10 +238,14 @@ async function streamChat({ messages, tools, client, signal, onDelta, onReasonin
         const err = explainHttpError(res.status, text, {
           model: client.model,
           providerLabel: client.provider.label,
+          retryAfter: res.headers.get('retry-after') || res.headers.get('x-ratelimit-reset-requests'),
         });
         if (err.retryable && attempt < maxRetries) {
           attempt++;
-          await sleep(600 * attempt);
+          const waitSec = pickWait(err, attempt);
+          if (waitSec > MAX_AUTO_WAIT) throw err; // too long to sit silently
+          if (onRetry) onRetry({ attempt, waitSec, error: err });
+          await sleep(waitSec * 1000);
           continue;
         }
         throw err;
@@ -368,6 +406,8 @@ async function pickWorkingModel(client, { prefer } = {}) {
 }
 
 module.exports = {
+  MAX_AUTO_WAIT,
+  pickWait,
   resolveClient,
   streamChat,
   chatOnce,

@@ -770,7 +770,7 @@ function showUnlock() {
 /* ───────────────────────── setup modal ───────────────────────── */
 
 function providerIcon(id) {
-  return { groq: '⚡', openrouter: '🛰', openai: '◍', custom: '⚙' }[id] || '◍';
+  return { groq: '⚡', gemini: '✦', openrouter: '🛰', openai: '◍', custom: '⚙' }[id] || '◍';
 }
 
 function openSetup() {
@@ -784,7 +784,7 @@ function openSetup() {
   providers.forEach((p) => {
     const card = el('button', 'provider-card' + (p.id === state.provider ? ' sel' : ''));
     card.innerHTML = `
-      <div class="pc-name">${providerIcon(p.id)} ${esc(p.label)} ${p.id === 'groq' ? '<span class="pc-badge">free tier</span>' : ''}</div>
+      <div class="pc-name">${providerIcon(p.id)} ${esc(p.label)} ${p.id === 'gemini' ? '<span class="pc-badge">1500/day free</span>' : p.id === 'groq' ? '<span class="pc-badge">free tier</span>' : ''}</div>
       <div class="pc-tag">${esc(p.tagline)}</div>`;
     card.onclick = () => {
       state.provider = p.id;

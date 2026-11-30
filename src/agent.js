@@ -77,6 +77,7 @@ async function runAgent({ messages, cwd, hooks = {}, signal, client: clientOverr
       tools,
       signal,
       hooks,
+      onRetry: (info) => hooks.onNotice && hooks.onNotice({ kind: 'rate-limit', ...info }),
       onDelta: (t) => {
         assistantText += t;
         hooks.onAssistantDelta && hooks.onAssistantDelta(t);

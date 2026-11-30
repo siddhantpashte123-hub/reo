@@ -93,7 +93,7 @@ async function runSetup(opts = {}) {
 
   // ---- provider ----
   console.log(ui.rule('choose your brain'));
-  ui.info('No subscription needed. Just an API key — Groq has a free tier.');
+  ui.info('No subscription needed — Groq and Google Gemini both have free tiers (no card).');
   ui.blank();
 
   let providerId = opts.provider;
@@ -116,7 +116,7 @@ async function runSetup(opts = {}) {
   );
 
   // ---- base url for custom ----
-  let baseUrl = provider.baseUrl;
+  let baseUrl = opts.baseUrl || process.env.REO_BASE_URL || provider.baseUrl;
   if (providerId === 'custom') {
     baseUrl =
       opts.baseUrl ||
@@ -181,7 +181,7 @@ async function runSetup(opts = {}) {
     for (const m of curated) {
       const exists = live.has(m.id.toLowerCase());
       options.push({
-        label: m.label + (exists ? '' : theme.faint('  (may be retired)')),
+        label: m.label + (remote.length && !exists ? theme.faint('  (not on your key)') : ''),
         description: m.id,
         value: m.id,
       });

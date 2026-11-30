@@ -581,6 +581,14 @@ async function runTurn(session, userText) {
 
   const hooks = {
     onNotice: (n) => {
+      if (n.kind === 'rate-limit') {
+        out().write(
+          `  ${theme.warn('▲')} ${theme.warn(`Rate limited — waiting ${n.waitSec}s, then continuing`)} ` +
+            theme.faint(`(attempt ${n.attempt}/3 · ${n.error?.code || 'rate_limit'})`) +
+            '\n'
+        );
+        return;
+      }
       if (n.kind === 'heal') out().write(`  ${ui.sym.warn} ${theme.warn(n.message)}\n`);
       else if (n.kind === 'healed') {
         out().write(`  ${ui.sym.ok} ${theme.success(n.message)}${n.available?.length ? theme.faint(`  (${n.available.length} models on your key)`) : ''}\n`);
@@ -661,6 +669,16 @@ async function runTurn(session, userText) {
       if (e.detail) console.log('    ' + theme.faint('provider said: ' + truncate(e.detail, 160)));
       if (e.hint) {
         for (const h of String(e.hint).split('\n')) console.log('    ' + theme.muted(h));
+      }
+      if (e.code === 'rate_limit') {
+        console.log(
+          '    ' +
+            theme.muted('Quick fix: ') +
+            theme.brand('/model openai/gpt-oss-20b ') +
+            theme.muted('(smaller) or ') +
+            theme.brand('/setup') +
+            theme.muted(' → Google Gemini (free, 1,500 req/day)')
+        );
       }
       ui.blank();
     } else {
