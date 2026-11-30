@@ -328,3 +328,35 @@ reo models                 # bare ids (models/ prefix hata ke)
 reo model gemini-flash-latest
 reo heal                   # verify karke set karta hai
 ```
+
+
+---
+
+## 14. "verify connection" pe atak jata hai? (timeouts)
+
+Pehle koi timeout nahi tha — provider chup rehta to spinner **hamesha** ghoomta. Ab har call bounded hai:
+
+| Cheez | Default | Override |
+|---|---|---|
+| `/models` listing | 15s | `REO_TIMEOUT_MODELS` |
+| verify / ping | 20s | `REO_TIMEOUT_PING` |
+| reply ka pehla byte | 30s | `REO_TIMEOUT_REQUEST` |
+| stream ke beech silence | 40s | `REO_TIMEOUT_IDLE` |
+| `http_request` tool | 20s | `REO_TIMEOUT_HTTP` |
+| dashboard ke API calls | 120s | — |
+
+Behaviour:
+
+- **503 / 5xx** → setup khud 2 baar retry karta hai (2s, 4s), phir hi error dikhata hai
+- **timeout** → ek retry, phir `did not respond within 20s` + "Nothing was saved"
+- **stream beech me ruk gaya** → `Reply stalled — no data for 40s` (aadha jawab dobara **nahi** bhejta)
+- chat me retry hone par line: `▲ No answer yet — retrying in 2s (attempt 1/3 · timeout)`
+
+Turant test:
+
+```bash
+reo doctor                     # ✔ Provider OK aana chahiye
+curl -sS -m 10 -o /dev/null -w "%{http_code}\n" \
+  https://generativelanguage.googleapis.com/v1beta/openai/models \
+  -H "Authorization: Bearer $GEMINI_API_KEY"
+```

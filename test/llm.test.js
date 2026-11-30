@@ -230,3 +230,65 @@ test('findVerifiedModel skips ids that 404 in chat and returns a working one', a
   assert.strictEqual(found.model, 'gemini-flash-latest');
   assert.ok(!calls.includes('gemini-2.5-flash-image'), 'should not waste a call on image models');
 });
+
+test('ping gives up instead of hanging forever', async () => {
+  const s = await mockServer((req, res) => {
+    req.resume(); // never respond
+  });
+  const { ping, ReoError, TIMEOUTS } = require('../src/llm');
+  const t0 = Date.now();
+  TIMEOUTS.ping = 400; // shrink for the test
+  let err;
+  try {
+    await ping({ ...client, baseUrl: `http://127.0.0.1:${s.address().port}/v1` });
+  } catch (e) {
+    err = e;
+  }
+  s.close();
+  assert.ok(err instanceof ReoError, 'expected a ReoError');
+  assert.strictEqual(err.code, 'timeout');
+  assert.ok(Date.now() - t0 < 3000, 'should not hang');
+  assert.match(err.message, /did not respond/i);
+});
+
+test('idle watchdog reports a stalled stream instead of looping silently', async () => {
+  const s = await mockServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n');
+    // then silence
+  });
+  const { withIdleWatchdog } = require('../src/llm');
+  const res = await fetch(`http://127.0.0.1:${s.address().port}/`);
+  const reader = withIdleWatchdog(res, 300).getReader();
+  const first = await reader.read();
+  assert.ok(first.value);
+  await assert.rejects(() => reader.read(), (e) => e.stalled === true && e.code === 'timeout');
+  s.close();
+});
+
+test('a stalled stream after output is not silently re-sent', async () => {
+  let chats = 0;
+  const s = await mockServer((req, res) => {
+    chats++;
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n');
+  });
+  const { streamChat, TIMEOUTS, ReoError } = require('../src/llm');
+  TIMEOUTS.idle = 300;
+  let text = '';
+  let err;
+  try {
+    await streamChat({
+      client: { ...client, baseUrl: `http://127.0.0.1:${s.address().port}/v1` },
+      messages: [{ role: 'user', content: 'hi' }],
+      onDelta: (t) => (text += t),
+    });
+  } catch (e) {
+    err = e;
+  }
+  s.close();
+  assert.strictEqual(text, 'partial');
+  assert.ok(err instanceof ReoError);
+  assert.strictEqual(chats, 1, 'must not re-POST a half-streamed reply');
+  assert.match(err.message, /stalled/i);
+});

@@ -592,9 +592,11 @@ async function runTurn(session, userText) {
   const hooks = {
     onNotice: (n) => {
       if (n.kind === 'rate-limit') {
+        const code = n.error?.code || 'rate_limit';
+        const why = code === 'timeout' ? 'No answer yet' : code === 'rate_limit' ? 'Rate limited' : 'Provider busy';
         out().write(
-          `  ${theme.warn('▲')} ${theme.warn(`Rate limited — waiting ${n.waitSec}s, then continuing`)} ` +
-            theme.faint(`(attempt ${n.attempt}/3 · ${n.error?.code || 'rate_limit'})`) +
+          `  ${theme.warn('▲')} ${theme.warn(`${why} — retrying in ${n.waitSec}s`)} ` +
+            theme.faint(`(attempt ${n.attempt}/3 · ${code})`) +
             '\n'
         );
         return;

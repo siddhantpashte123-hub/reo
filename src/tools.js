@@ -486,8 +486,13 @@ define({
     required: ['url'],
   },
   async run({ url, method = 'GET', headers = {}, body }) {
+    // a hung curl must not freeze the whole agent turn
+    const ms = Number(process.env.REO_TIMEOUT_HTTP) > 0 ? Number(process.env.REO_TIMEOUT_HTTP) : 20000;
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(new Error(`timed out after ${ms / 1000}s`)), ms);
+    if (timer.unref) timer.unref();
     try {
-      const res = await fetch(url, { method, headers, body: body && method !== 'GET' ? body : undefined });
+      const res = await fetch(url, { method, headers, body: body && method !== 'GET' ? body : undefined, signal: ctl.signal });
       const text = await res.text();
       return {
         ok: res.ok,
@@ -496,7 +501,9 @@ define({
         body: clip(text.slice(0, 20000)),
       };
     } catch (e) {
-      return { ok: false, error: e.message };
+      return { ok: false, error: e.name === 'AbortError' ? `request timed out after ${ms / 1000}s` : e.message };
+    } finally {
+      clearTimeout(timer);
     }
   },
 });

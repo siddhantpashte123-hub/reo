@@ -159,6 +159,109 @@ function explainHttpError(status, body, ctx = {}) {
 // Longest we will sit and wait for a provider before handing control back.
 const MAX_AUTO_WAIT = 65; // seconds
 
+/** Nothing should hang forever. These bound every outbound provider call. */
+const envMs = (k, d) => {
+  const v = Number(process.env[k]);
+  return Number.isFinite(v) && v > 0 ? v : d;
+};
+const TIMEOUTS = {
+  models: envMs('REO_TIMEOUT_MODELS', 15000), // /models listing
+  ping: envMs('REO_TIMEOUT_PING', 20000), // verify-connection health check
+  request: envMs('REO_TIMEOUT_REQUEST', 30000), // time to first byte of a streamed reply
+  idle: envMs('REO_TIMEOUT_IDLE', 40000), // silence tolerated between SSE events
+  total: envMs('REO_TIMEOUT_TOTAL', 600000), // hard cap on one streamed turn
+};
+
+class TimeoutError extends Error {
+  constructor(message, { ms, code = 'timeout' } = {}) {
+    super(message);
+    this.name = 'TimeoutError';
+    this.ms = ms;
+    this.code = code;
+  }
+}
+
+function withTimeout(ms, run, label = 'the provider') {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(new TimeoutError(`${label} did not answer within ${Math.round(ms / 1000)}s`, { ms })), ms);
+  if (timer.unref) timer.unref();
+  let inner;
+  try {
+    inner = run(ctl.signal);
+  } catch (e) {
+    clearTimeout(timer);
+    throw e;
+  }
+  return Promise.resolve(inner).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Streams that go quiet are the classic "it is stuck testing…" hang: the
+ * socket is open, so fetch's timeout never fires. Wrap the body reader and
+ * abort it when no bytes arrive for `ms`.
+ */
+function withIdleWatchdog(response, ms = TIMEOUTS.idle) {
+  if (!response.body) return response;
+  const reader = response.body.getReader();
+  let stall = null;
+  const wrapped = {
+    getReader() {
+      return {
+        async read() {
+          if (stall) throw stall;
+          let timer;
+          const idle = new Promise((_, reject) => {
+            timer = setTimeout(() => {
+              // cancel() would resolve the pending read with {done:true} and hide
+              // the stall, so close the socket *after* we have thrown.
+              reject(new TimeoutError(`stream went quiet for ${Math.round(ms / 1000)}s`, { ms }));
+            }, ms);
+            if (timer.unref) timer.unref();
+          });
+          let chunk;
+          try {
+            chunk = await Promise.race([reader.read(), idle]);
+          } catch (err) {
+            stall = err;
+            stall.stalled = true;
+            setImmediate(() => reader.cancel(err).catch(() => {}));
+            throw stall;
+          } finally {
+            clearTimeout(timer);
+          }
+          return chunk;
+        },
+        cancel(reason) {
+          return reader.cancel(reason);
+        },
+        releaseLock() {
+          return reader.releaseLock?.();
+        },
+      };
+    },
+    get abandoned() {
+      return !!stall;
+    },
+  };
+  return wrapped;
+}
+
+/** fetch + optional caller signal + timeout; abort reason is preserved. */
+function fetchTimed(url, opts = {}, ms = TIMEOUTS.request) {
+  const ctl = new AbortController();
+  const onAbort = () => ctl.abort(opts.signal?.reason);
+  if (opts.signal) {
+    if (opts.signal.aborted) onAbort();
+    else opts.signal.addEventListener('abort', onAbort, { once: true });
+  }
+  const timer = setTimeout(() => ctl.abort(new TimeoutError(`no response within ${Math.round(ms / 1000)}s`, { ms })), ms);
+  if (timer.unref) timer.unref();
+  return fetch(url, { ...opts, signal: ctl.signal }).finally(() => {
+    clearTimeout(timer);
+    opts.signal?.removeEventListener?.('abort', onAbort);
+  });
+}
+
 /** How long to wait before retrying: provider's retry-after, else backoff+jitter. */
 function pickWait(err, attempt) {
   const asked = Number(err && err.retryAfter);
@@ -169,11 +272,18 @@ function pickWait(err, attempt) {
 
 /** Very small SSE line reader over a fetch Response body stream. */
 async function* sseEvents(response) {
-  const reader = response.body.getReader();
+  const reader = (response.body || response).getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   while (true) {
-    const { done, value } = await reader.read();
+    let chunk;
+    try {
+      chunk = await reader.read();
+    } catch (err) {
+      if (err?.code === 'timeout' || err?.name === 'TimeoutError') throw err;
+      throw err;
+    }
+    const { done, value } = chunk;
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
     let idx;
@@ -225,14 +335,15 @@ async function streamChat({
 
   let attempt = 0;
   let lastErr;
+  let emitted = false;
   while (attempt <= maxRetries) {
     try {
-      const res = await fetch(`${client.baseUrl}/chat/completions`, {
+      const res = await fetchTimed(`${client.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: buildHeaders(client),
         body: JSON.stringify(body),
         signal,
-      });
+      }, TIMEOUTS.request);
 
       if (!res.ok) {
         const text = await res.text().catch(() => '');
@@ -254,10 +365,12 @@ async function streamChat({
 
       const toolCalls = [];
       let text = '';
+      emitted = false;
       let finishReason = null;
       let usage = null;
 
-      for await (const evt of sseEvents(res)) {
+      const stream = withIdleWatchdog(res, TIMEOUTS.idle);
+      for await (const evt of sseEvents(stream)) {
         if (evt.usage) usage = evt.usage;
         const choice = evt.choices && evt.choices[0];
         if (!choice) continue;
@@ -269,6 +382,7 @@ async function streamChat({
 
         if (delta.content) {
           text += delta.content;
+          emitted = true;
           if (onDelta) onDelta(delta.content);
         }
         if (delta.tool_calls) {
@@ -293,7 +407,31 @@ async function streamChat({
       }));
       return { text, toolCalls: cleaned, usage, finishReason };
     } catch (err) {
-      if (err.name === 'AbortError') throw err;
+      if (err.name === 'AbortError') {
+        if (signal?.aborted) throw err;
+        throw timeoutError(err, 'The reply stream', TIMEOUTS.idle);
+      }
+      if (err.code === 'timeout' || err.name === 'TimeoutError') {
+        const label = err.stalled ? 'The reply' : client.provider.label;
+        const e = timeoutError(err, label, err.ms || TIMEOUTS.request);
+        if (err.stalled) {
+          e.message = `Reply stalled — no data for ${Math.round((err.ms || TIMEOUTS.idle) / 1000)}s.`;
+          e.hint =
+            'The provider stopped sending mid-reply (overloaded or a dropped connection).\n' +
+            'Re-run the turn, or switch model: /model gemini-flash-lite-latest';
+        }
+        // never re-send a reply the user already half-saw: fail cleanly instead
+        if (err.stalled && emitted) throw e;
+        // one retry is enough for timeouts — the user is already waiting
+        const timeoutRetries = Math.min(1, maxRetries);
+        if (attempt < timeoutRetries) {
+          attempt++;
+          if (onRetry) onRetry({ attempt, waitSec: 2 ** attempt, error: e });
+          await sleep(2 ** attempt * 250);
+          continue;
+        }
+        throw e;
+      }
       if (err instanceof ReoError) throw err;
       lastErr = err;
       if (attempt < maxRetries) {
@@ -310,8 +448,8 @@ async function streamChat({
 }
 
 /** Non-streaming helper used for titles, summaries and health checks. */
-async function chatOnce({ messages, client, maxTokens = 256, signal }) {
-  const res = await fetch(`${client.baseUrl}/chat/completions`, {
+async function chatOnce({ messages, client, maxTokens = 256, signal, timeoutMs = TIMEOUTS.ping }) {
+  const res = await fetchTimed(`${client.baseUrl}/chat/completions`, {
     method: 'POST',
     headers: buildHeaders(client),
     body: JSON.stringify({
@@ -321,7 +459,7 @@ async function chatOnce({ messages, client, maxTokens = 256, signal }) {
       ...(/^o\d/.test(client.model) ? { max_completion_tokens: maxTokens } : { max_tokens: maxTokens }),
     }),
     signal,
-  });
+  }, timeoutMs);
   if (!res.ok) {
     throw explainHttpError(res.status, await res.text().catch(() => ''), {
       model: client.model,
@@ -344,17 +482,32 @@ async function chatOnce({ messages, client, maxTokens = 256, signal }) {
   }
 }
 
+function timeoutError(err, label, ms) {
+  return new ReoError(`${label} did not respond within ${Math.round(ms / 1000)}s.`, {
+    hint:
+      'Either the network path to the provider is blocked, or it is overloaded.\n' +
+      'Try again in a minute, or switch with `/model` (e.g. gemini-flash-lite-latest).',
+    code: 'timeout',
+    retryable: true,
+    detail: err?.message,
+  });
+}
+
 async function ping(client) {
   const started = Date.now();
   let out;
   try {
     out = await chatOnce({
-    client,
-    maxTokens: 8,
+      client,
+      maxTokens: 8,
+      timeoutMs: TIMEOUTS.ping,
       messages: [{ role: 'user', content: 'Reply with the single word: ok' }],
     });
   } catch (err) {
     if (err instanceof ReoError) throw err;
+    if (err?.code === 'timeout' || err?.name === 'TimeoutError' || err?.cause?.code === 'timeout') {
+      throw timeoutError(err, client.provider.label, TIMEOUTS.ping);
+    }
     const cause = err?.cause?.code || err?.code || err?.message || 'unknown';
     throw new ReoError(`Cannot reach ${client.provider.label} (${client.baseUrl}).`, {
       hint:
@@ -370,7 +523,7 @@ async function ping(client) {
 /** Try the provider's /models endpoint; fall back to the built-in list. */
 async function listRemoteModels(client) {
   try {
-    const res = await fetch(`${client.baseUrl}/models`, { headers: buildHeaders(client) });
+    const res = await fetchTimed(`${client.baseUrl}/models`, { headers: buildHeaders(client) }, TIMEOUTS.models);
     if (!res.ok) throw new Error(String(res.status));
     const json = await res.json();
     const arr = Array.isArray(json.data) ? json.data : Array.isArray(json.models) ? json.models : [];
@@ -445,6 +598,10 @@ async function findVerifiedModel(client, { prefer, limit = 3 } = {}) {
 
 module.exports = {
   MAX_AUTO_WAIT,
+  TIMEOUTS,
+  TimeoutError,
+  withIdleWatchdog,
+  fetchTimed,
   normalizeModelId,
   rankModelCandidates,
   findVerifiedModel,
