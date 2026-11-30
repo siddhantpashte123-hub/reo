@@ -127,6 +127,17 @@ function explainHttpError(status, body, ctx = {}) {
       detail: said,
     });
   }
+  // 413 / "request too large for model X" — the classic Groq guard-model trap
+  if (status === 413 || /request too large|tokens per minute|TPM/i.test(said)) {
+    return new ReoError(`Too big for this model (HTTP ${status}).`, {
+      hint:
+        `"${model || 'this model'}" has a small per-minute token budget (guard/small models do).\n` +
+        'Smaller task, or switch model: /model openai/gpt-oss-120b  (or Gemini: reo connect)',
+      status,
+      code: 'request_too_large',
+      detail: said,
+    });
+  }
   if (status === 429) {
     const retryAfter = Number(ctx.retryAfter);
     const wait = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.ceil(retryAfter) : null;

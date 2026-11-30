@@ -18,7 +18,7 @@ const {
 const { toOpenAITools, execute } = require('./tools');
 const { buildSystemPrompt } = require('./prompt');
 const { readConfig, updateConfig, rememberModel, lastGoodModel, getSecret } = require('./config');
-const { getProvider, ORDER } = require('./providers');
+const { getProvider, ORDER, recommendedModel } = require('./providers');
 
 const MAX_TOOL_RESULT = 30000;
 
@@ -60,10 +60,10 @@ function hasFallbackKey(client) {
  * Rather than dying, move to the next provider the user already has a key for.
  * Each candidate is verified first, so we never switch onto a dead model.
  */
-async function findFallbackClient(client, { onNotice } = {}) {
+async function findFallbackClient(client, { onNotice, skip = [] } = {}) {
   const tried = [];
   for (const id of ORDER) {
-    if (id === client.providerId) continue;
+    if (id === client.providerId || skip.includes(id)) continue;
     const provider = getProvider(id);
     if (!provider || !provider.keyEnv) continue;
     const apiKey = getSecret(provider.keyEnv);
@@ -84,11 +84,15 @@ async function findFallbackClient(client, { onNotice } = {}) {
       tried.push(id);
       continue;
     }
-    const found = await findVerifiedModel({ ...candidate, model: probe.models[0] }, { limit: 2 }).catch(() => ({ model: null }));
+    // prefer the recommended model over whatever the provider lists first
+    // (groq lists guarded *-safeguard-* ids first, which reject agent prompts)
+    const preferred = recommendedModel(id) || probe.models[0];
+    const found = await findVerifiedModel({ ...candidate, model: preferred }, { prefer: preferred, limit: 2 }).catch(() => ({ model: null }));
     if (!found.model) {
       tried.push(id);
       continue;
     }
+    rememberModel(id, found.model);
     onNotice?.({
       kind: 'fallback',
       message: `Out of quota on ${client.provider.label} — switching to ${provider.label} (${found.model})`,
@@ -121,6 +125,7 @@ async function runAgent({ messages, cwd, hooks = {}, signal, client: clientOverr
   let finalText = '';
   let toolsUsed = 0;
   let switched = false;
+  const triedFallbacks = [];
   let activeClient = { ...client, customBase: usesCustomBase(client) };
   // if another key is saved, a 429 should switch providers immediately instead
   // of making the user watch retry countdowns
@@ -177,7 +182,25 @@ async function runAgent({ messages, cwd, hooks = {}, signal, client: clientOverr
       // only switch at a clean step boundary, only once per run, and never
       // after the user has already seen part of a reply
       if (!quota || switched || assistantText) throw err;
-      const next = await findFallbackClient(activeClient, { onNotice: hooks.onNotice }).catch(() => null);
+      let next = await findFallbackClient(activeClient, { onNotice: hooks.onNotice }).catch(() => null);
+      // the fallback model itself can be refused (e.g. groq's 413 "request too
+      // large for model …safeguard…" on the free tier): skip that provider and
+      // try the next candidate instead of dying with a wall of JSON
+      for (let i = 0; i < 2 && next; i++) {
+        try {
+          await streamChat({ client: next, messages: [{ role: 'user', content: 'ping' }], maxTokens: 4, maxRetries: 0 });
+          break;
+        } catch (probeErr) {
+          const refused = probeErr && (probeErr.status === 413 || probeErr.status === 400 || probeErr.code === 'rate_limit');
+          if (!refused) break;
+          hooks.onNotice?.({
+            kind: 'fallback-retry',
+            message: `${next.provider.label} refused ${next.model} (HTTP ${probeErr.status || 'limit'}) — trying another`,
+          });
+          triedFallbacks.push(next.providerId);
+          next = await findFallbackClient(activeClient, { onNotice: hooks.onNotice, skip: triedFallbacks }).catch(() => null);
+        }
+      }
       if (!next) throw err;
       switched = true;
       activeClient = next;
