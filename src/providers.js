@@ -16,14 +16,16 @@ const PROVIDERS = {
     keyPrefix: 'gsk_',
     docs: 'https://console.groq.com/keys',
     supportsTools: true,
+    // NOTE: providers retire model ids often (Groq removed the old
+    // llama-3.x family). Anything here is only a hint — `reo models` always
+    // asks the live API, and a 404 auto-falls back to a working id.
     models: [
-      { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B Versatile', recommended: true },
-      { id: 'llama-3.1-8b-instant', label: 'Llama 3.1 8B Instant (fast)' },
-      { id: 'openai/gpt-oss-120b', label: 'GPT-OSS 120B' },
-      { id: 'openai/gpt-oss-20b', label: 'GPT-OSS 20B' },
-      { id: 'qwen/qwen3-32b', label: 'Qwen 3 32B' },
+      { id: 'openai/gpt-oss-120b', label: 'GPT-OSS 120B', recommended: true },
+      { id: 'openai/gpt-oss-20b', label: 'GPT-OSS 20B (fast)' },
       { id: 'moonshotai/kimi-k2-instruct', label: 'Kimi K2 Instruct' },
-      { id: 'deepseek-r1-distill-llama-70b', label: 'DeepSeek R1 Distill 70B' },
+      { id: 'qwen/qwen3-32b', label: 'Qwen 3 32B' },
+      { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B (if still available)' },
+      { id: 'custom', label: 'Other — type any model id from `reo models`' },
     ],
   },
 
@@ -42,13 +44,12 @@ const PROVIDERS = {
       'X-Title': 'Reo Code',
     },
     models: [
-      { id: 'meta-llama/llama-3.3-70b-instruct:free', label: 'Llama 3.3 70B (free)', recommended: true },
-      { id: 'qwen/qwen3-coder:free', label: 'Qwen3 Coder (free)' },
-      { id: 'deepseek/deepseek-chat-v3-0324:free', label: 'DeepSeek V3 (free)' },
-      { id: 'google/gemini-2.0-flash-exp:free', label: 'Gemini 2.0 Flash (free)' },
+      { id: 'qwen/qwen3-coder:free', label: 'Qwen3 Coder (free)', recommended: true },
+      { id: 'deepseek/deepseek-chat-v3:free', label: 'DeepSeek V3 (free)' },
+      { id: 'meta-llama/llama-3.3-70b-instruct:free', label: 'Llama 3.3 70B (free)' },
       { id: 'anthropic/claude-sonnet-4', label: 'Claude Sonnet 4 (paid)' },
       { id: 'openai/gpt-4o-mini', label: 'GPT-4o mini (paid)' },
-      { id: 'custom', label: 'Other — type a model id' },
+      { id: 'custom', label: 'Other — type any model id from `reo models`' },
     ],
   },
 

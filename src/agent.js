@@ -5,10 +5,11 @@
  * until the model answers without tools or the step budget runs out.
  */
 
-const { resolveClient, streamChat, ReoError } = require('./llm');
+const { resolveClient, streamChat, ReoError, pickWorkingModel, listRemoteModels } = require('./llm');
 const { toOpenAITools, execute } = require('./tools');
 const { buildSystemPrompt } = require('./prompt');
-const { readConfig } = require('./config');
+const { readConfig, updateConfig, rememberModel, lastGoodModel } = require('./config');
+const { getProvider } = require('./providers');
 
 const MAX_TOOL_RESULT = 30000;
 
@@ -70,11 +71,12 @@ async function runAgent({ messages, cwd, hooks = {}, signal, client: clientOverr
     let toolCalls = [];
     let partialToolName = '';
 
-    const res = await streamChat({
+    const res = await streamWithHeal({
       client,
       messages: payload,
       tools,
       signal,
+      hooks,
       onDelta: (t) => {
         assistantText += t;
         hooks.onAssistantDelta && hooks.onAssistantDelta(t);
@@ -142,4 +144,43 @@ async function runAgent({ messages, cwd, hooks = {}, signal, client: clientOverr
   return { text: finalText, steps, toolsUsed, tools: [...usedTools], budgetExhausted: true };
 }
 
-module.exports = { runAgent, clipResult, sanitizeHistory };
+/**
+ * Stream, but if the provider says the model is gone (404), find a model that
+ * really exists for this key, switch to it, and retry — then remember it.
+ * A retired model id should never leave the user stuck.
+ */
+async function streamWithHeal(args) {
+  const { client, hooks } = args;
+  try {
+    const out = await streamChat(args);
+    if (out && out.text !== undefined) rememberModel(client.providerId, client.model);
+    return out;
+  } catch (err) {
+    const isModelGone = err && err.status === 404 && (err.code === 'model_not_found' || /model/i.test(err.message || ''));
+    if (!isModelGone || client.__healed) throw err;
+
+    hooks.onNotice?.({
+      kind: 'heal',
+      message: `Model "${client.model}" is gone — finding one that works…`,
+    });
+
+    const pick = await pickWorkingModel(client, { prefer: lastGoodModel(client.providerId) });
+    if (!pick.model) throw err;
+
+    const healed = { ...client, model: pick.model, __healed: true };
+    Object.assign(client, { model: pick.model });
+    updateConfig({ model: pick.model });
+    rememberModel(client.providerId, pick.model);
+
+    hooks.onNotice?.({
+      kind: 'healed',
+      message: `Switched to "${pick.model}" and saved it for next time.`,
+      model: pick.model,
+      available: pick.available,
+    });
+
+    return streamChat({ ...args, client: healed });
+  }
+}
+
+module.exports = { runAgent, clipResult, sanitizeHistory, streamWithHeal };

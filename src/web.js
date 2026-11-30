@@ -15,9 +15,9 @@ const { execFile } = require('child_process');
 
 const ui = require('./ui');
 const { theme } = require('./theme');
-const { readConfig, updateConfig, paths, getSecret, setSecret, maskSecret } = require('./config');
+const { readConfig, updateConfig, paths, getSecret, setSecret, maskSecret, rememberModel } = require('./config');
 const { PROVIDERS, getProvider, recommendedModel } = require('./providers');
-const { resolveClient, listRemoteModels, ping, ReoError } = require('./llm');
+const { resolveClient, listRemoteModels, pickWorkingModel, ping, ReoError } = require('./llm');
 const { runAgent } = require('./agent');
 const { processes, bgLogs, stopBg, execute } = require('./tools');
 const { VERSION } = require('./version');
@@ -353,14 +353,38 @@ async function handleApi(req, res, url) {
 
     const client = { providerId: provider.id, provider, apiKey, baseUrl, model };
     let verify = { ok: false };
+    let healed = null;
     try {
       verify = await ping(client);
     } catch (e) {
-      return json(res, 400, { error: e.message, hint: e.hint });
+      // model retired? pick one that exists, verify that instead of failing
+      if (e.status === 404) {
+        const pick = await pickWorkingModel(client, { prefer: model });
+        if (pick.model) {
+          const retry = await ping({ ...client, model: pick.model }).catch(() => null);
+          if (retry) {
+            verify = retry;
+            healed = { from: model, to: pick.model, available: pick.available.length };
+            model = pick.model;
+          } else {
+            return json(res, 400, {
+              error: e.message,
+              hint: e.hint,
+              detail: e.detail,
+              models: pick.available.slice(0, 40),
+            });
+          }
+        } else {
+          return json(res, 400, { error: e.message, hint: e.hint, detail: e.detail });
+        }
+      } else {
+        return json(res, 400, { error: e.message, hint: e.hint, detail: e.detail });
+      }
     }
     if (apiKey) setSecret(provider.keyEnv, apiKey);
     updateConfig({ provider: provider.id, model, baseUrl, name: body.name || readConfig().name });
-    return json(res, 200, { ok: true, provider: provider.id, model, verify });
+    rememberModel(provider.id, model);
+    return json(res, 200, { ok: true, provider: provider.id, model, verify, healed });
   }
 
   if (p === '/config' && method === 'POST') {

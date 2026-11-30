@@ -9,8 +9,17 @@ const fs = require('fs');
 const { theme } = require('./theme');
 const ui = require('./ui');
 const { ORDER, getProvider, recommendedModel } = require('./providers');
-const { paths, readConfig, updateConfig, setSecret, getSecret, readEnvFile, maskSecret } = require('./config');
-const { resolveClient, ping, listRemoteModels, ReoError } = require('./llm');
+const {
+  paths,
+  readConfig,
+  updateConfig,
+  setSecret,
+  getSecret,
+  readEnvFile,
+  maskSecret,
+  rememberModel,
+} = require('./config');
+const { resolveClient, ping, listRemoteModels, pickWorkingModel, ReoError } = require('./llm');
 const { runShell } = require('./tools');
 
 function providerOptions() {
@@ -164,18 +173,29 @@ async function runSetup(opts = {}) {
   }
 
   if (!model && interactive) {
-    const base = provider.models.length
-      ? provider.models
-      : remote.slice(0, 30).map((id) => ({ id, label: id }));
-    const options = base.slice(0, 12).map((m) => ({
-      label: m.label,
-      description: m.id !== m.label ? m.id : undefined,
-      value: m.id,
-    }));
-    if (remote.length > 12) {
-      options.push({ label: 'More… (search all ' + remote.length + ')', value: '__more__' });
+    // Live list first (only ids that actually exist right now), curated after.
+    const live = new Set(remote.map((m) => m.toLowerCase()));
+    const curated = (provider.models || []).filter((m) => m.id !== 'custom');
+    const options = [];
+
+    for (const m of curated) {
+      const exists = live.has(m.id.toLowerCase());
+      options.push({
+        label: m.label + (exists ? '' : theme.faint('  (may be retired)')),
+        description: m.id,
+        value: m.id,
+      });
+    }
+    if (remote.length) {
+      const extra = remote.filter((id) => !curated.some((m) => m.id.toLowerCase() === id.toLowerCase()));
+      for (const id of extra.slice(0, 10)) options.push({ label: id, description: 'live', value: id });
+      if (extra.length > 10) options.push({ label: `More… (search all ${remote.length})`, value: '__more__' });
     }
     options.push({ label: 'Type a model id manually', value: '__custom__' });
+
+    if (!remote.length) {
+      ui.warn('Could not fetch the live model list — curated ids only (a retired id will auto-heal later).');
+    }
 
     const sel = await ui.select('Pick a model', options, { defaultValue: 0 });
     if (sel.value === '__custom__') {
@@ -208,9 +228,53 @@ async function runSetup(opts = {}) {
   } catch (err) {
     sp.stop();
     ui.error(err instanceof ReoError ? err.message : String(err.message));
-    if (err.hint) ui.info(err.hint);
+    if (err && err.detail) console.log('    ' + theme.faint('provider said: ' + String(err.detail).slice(0, 200)));
+    if (err.hint) for (const h of String(err.hint).split('\n')) console.log('    ' + theme.muted(h));
+
+    // self-heal: try to find a model that actually exists on this key
+    if (err && err.status === 404 && interactive) {
+      const wants = await ui.confirm('Try to find a model that works for your key?', { defaultValue: true });
+      if (wants) {
+        const sp2 = ui.createSpinner('asking the provider for available models').start();
+        const pick = await pickWorkingModel(verifyClient, { prefer: model });
+        sp2.stop();
+        if (pick.model) {
+          model = pick.model;
+          verifyClient.model = model;
+          try {
+            verdict = await ping(verifyClient);
+            ui.success(`Recovered with ${theme.text(model)} · ${verdict.ms}ms`);
+            updateConfig({ provider: providerId, model, baseUrl });
+            rememberModel(providerId, model);
+            console.log(
+              ui.box(
+                [
+                  theme.bold(theme.brandSoft('Setup complete')) + theme.faint('  ·  fixed automatically'),
+                  '',
+                  `${theme.muted('provider')}   ${theme.text(provider.label)}`,
+                  `${theme.muted('model')}      ${theme.text(model)} ${theme.faint('(verified)')}`,
+                  '',
+                  theme.muted('Run ') + theme.bold(theme.brand('reo')) + theme.muted(' to start chatting.'),
+                ],
+                { title: 'reo' }
+              )
+            );
+            ui.blank();
+            return { ok: true, provider: providerId, model, baseUrl, healed: true };
+          } catch (e2) {
+            ui.error('Still failing: ' + e2.message);
+            if (pick.available?.length) {
+              ui.info('Models your key can use: ' + pick.available.slice(0, 12).join(', '));
+            }
+          }
+        } else {
+          ui.warn('The provider did not list any usable models — check the API key.');
+        }
+      }
+    }
+
     const saveAnyway = interactive
-      ? await ui.confirm('Save these settings anyway?', { defaultValue: false })
+      ? await ui.confirm('Save these settings anyway? (chat will keep failing)', { defaultValue: false })
       : false;
     if (!saveAnyway) return { ok: false };
     verdict = { ok: false };
@@ -223,6 +287,7 @@ async function runSetup(opts = {}) {
     baseUrl,
     agent: { maxSteps: 40 },
   });
+  if (verdict && verdict.ok) rememberModel(providerId, model);
 
   // ---- extras ----
   if (interactive && !fullySpecified) {

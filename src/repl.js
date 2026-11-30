@@ -10,8 +10,16 @@ const path = require('path');
 const { theme, visibleLength, truncate, padEnd } = require('./theme');
 const ui = require('./ui');
 const { runAgent } = require('./agent');
-const { readConfig, updateConfig, paths, getSecret, maskSecret } = require('./config');
-const { resolveClient, ReoError } = require('./llm');
+const {
+  readConfig,
+  updateConfig,
+  paths,
+  getSecret,
+  maskSecret,
+  rememberModel,
+  lastGoodModel,
+} = require('./config');
+const { resolveClient, ReoError, listRemoteModels, pickWorkingModel } = require('./llm');
 const { processes, bgLogs, stopBg, execute } = require('./tools');
 const { VERSION } = require('./version');
 
@@ -19,6 +27,7 @@ const SLASH = [
   { cmd: '/help', desc: 'show all commands' },
   { cmd: '/setup', desc: 'change provider, key or model' },
   { cmd: '/model', desc: 'show or switch model' },
+  { cmd: '/models', desc: 'list model ids your API key can actually use' },
   { cmd: '/status', desc: 'config + server health' },
   { cmd: '/clear', desc: 'start a fresh conversation' },
   { cmd: '/todos', desc: 'show current task list' },
@@ -266,6 +275,69 @@ async function handleSlash(input, session) {
       return true;
     }
 
+    case 'models':
+    case 'ls-models': {
+      const cfg = readConfig();
+      let client;
+      try {
+        client = resolveClient();
+      } catch (e) {
+        ui.error(e.message, e.hint);
+        return true;
+      }
+      const sp = ui.createSpinner(`asking ${client.provider.label} which models exist`).start();
+      let ids = [];
+      try {
+        ids = await listRemoteModels(client);
+        sp.stop();
+      } catch (e) {
+        sp.stop();
+        ui.error(e.message, e.hint);
+        return true;
+      }
+      if (!ids.length) {
+        ui.warn('Provider did not return a model list. It may not support /models.');
+        ui.info('Type any id you know with: /model <id>');
+        return true;
+      }
+      const curated = (client.provider.models || []).map((m) => m.id);
+      const rows = ids
+        .sort((a, b) => a.localeCompare(b))
+        .map((id) => [id === cfg.model ? theme.brand('●') : (curated.includes(id) ? theme.success('●') : ' '), theme.text(id)]);
+      ui.blank();
+      console.log(ui.rule(`${ids.length} models · ${client.provider.label}`));
+      console.log(ui.table(['', 'model id'], rows.slice(0, 60)));
+      if (ids.length > 60) ui.info(`… and ${ids.length - 60} more (filter: /models <text>)`);
+      ui.blank();
+      ui.info('Switch with: /model <id>');
+      ui.blank();
+      return true;
+    }
+
+    case 'heal':
+    case 'fix-model': {
+      let client;
+      try {
+        client = resolveClient();
+      } catch (e) {
+        ui.error(e.message, e.hint);
+        return true;
+      }
+      const sp = ui.createSpinner('looking for a model that works with your key').start();
+      const pick = await pickWorkingModel(client, { prefer: lastGoodModel(client.providerId) });
+      sp.stop();
+      if (!pick.model) {
+        ui.error('Could not find any working model on this key.');
+        ui.info('Run /models to see raw ids, or /setup to change provider.');
+        return true;
+      }
+      updateConfig({ model: pick.model });
+      rememberModel(client.providerId, pick.model);
+      session.client = null;
+      ui.success(`Model set to ${theme.text(pick.model)} ${theme.faint('(' + pick.source + ', saved)')}`);
+      return true;
+    }
+
     case 'approve': {
       const cfg = readConfig();
       const sel = await ui.select('Approval mode', [
@@ -508,6 +580,13 @@ async function runTurn(session, userText) {
   const out = () => process.stdout;
 
   const hooks = {
+    onNotice: (n) => {
+      if (n.kind === 'heal') out().write(`  ${ui.sym.warn} ${theme.warn(n.message)}\n`);
+      else if (n.kind === 'healed') {
+        out().write(`  ${ui.sym.ok} ${theme.success(n.message)}${n.available?.length ? theme.faint(`  (${n.available.length} models on your key)`) : ''}\n`);
+        out().write(`  ${theme.faint('tip: `reo models` lists them all')}\n`);
+      }
+    },
     onReasoning: (t) => {
       if (!reasoningShown) {
         out().write(theme.faint('  ✻ thinking…\n'));
@@ -578,7 +657,11 @@ async function runTurn(session, userText) {
       ui.warn('Interrupted.');
     } else if (e instanceof ReoError) {
       ui.blank();
-      ui.error(e.message, e.hint);
+      ui.error(e.message);
+      if (e.detail) console.log('    ' + theme.faint('provider said: ' + truncate(e.detail, 160)));
+      if (e.hint) {
+        for (const h of String(e.hint).split('\n')) console.log('    ' + theme.muted(h));
+      }
       ui.blank();
     } else {
       ui.blank();

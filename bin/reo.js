@@ -40,6 +40,8 @@ function help() {
   ${theme.brand('reo doctor')}              ${theme.muted('check machine, config and provider')}
   ${theme.brand('reo status')}              ${theme.muted('show current config')}
   ${theme.brand('reo model')} ${theme.faint('[id]')}         ${theme.muted('show or switch model')}
+  ${theme.brand('reo models')}              ${theme.muted('list model ids your API key can use')}
+  ${theme.brand('reo heal')}                ${theme.muted('auto-pick a model that still works')}
   ${theme.brand('reo update')}              ${theme.muted('self-update from npm / git')}
   ${theme.brand('reo version')}             ${theme.muted('print version')}
 `);
@@ -172,14 +174,27 @@ async function main() {
         if (!key && cfg.provider !== 'custom') {
           ui.error('No API key saved for ' + cfg.provider, 'run: reo setup --reset');
         } else {
+          const { listRemoteModels } = require('../src/llm');
+          const client = resolveClient();
           const sp = ui.createSpinner('pinging provider').start();
           try {
-            const r = await ping(resolveClient());
+            const r = await ping(client);
             sp.stop();
             ui.success(`Provider OK · ${r.ms}ms · "${r.sample}"`);
           } catch (e) {
             sp.stop();
-            ui.error(e.message, e.hint);
+            ui.error(e.message);
+            if (e.detail) console.log('    ' + theme.faint('provider said: ' + String(e.detail).slice(0, 200)));
+            if (e.hint) for (const h of String(e.hint).split('\n')) console.log('    ' + theme.muted(h));
+
+            // model gone? say so plainly
+            if (e.status === 404) {
+              const ids = await listRemoteModels(client);
+              if (ids.length) {
+                ui.info(`Models your key can use (${ids.length}): ` + ids.slice(0, 10).join(', '));
+                ui.info('Fix with: reo heal   (or)   reo model <id>');
+              }
+            }
           }
         }
         ui.blank();
@@ -226,6 +241,64 @@ async function main() {
       }
       updateConfig({ model: next });
       ui.success('Model set to ' + theme.text(next));
+      return;
+    }
+
+    case 'models':
+    case 'ls-models': {
+      const { resolveClient, listRemoteModels } = require('../src/llm');
+      const { readConfig } = require('../src/config');
+      let client;
+      try {
+        client = resolveClient();
+      } catch (e) {
+        ui.error(e.message, e.hint);
+        process.exit(1);
+      }
+      const sp = ui.createSpinner(`asking ${client.provider.label} which models exist`).start();
+      const ids = await listRemoteModels(client);
+      sp.stop();
+      if (!ids.length) {
+        ui.warn('Provider returned no model list. Type one manually: reo model <id>');
+        return;
+      }
+      const cfg = readConfig();
+      ui.blank();
+      console.log(ui.rule(`${ids.length} models · ${client.provider.label}`));
+      console.log(
+        ui.table(
+          ['', 'model id'],
+          ids.sort((a, b) => a.localeCompare(b)).map((id) => [id === cfg.model ? theme.brand('●') : ' ', theme.text(id)])
+        )
+      );
+      ui.blank();
+      ui.info('Switch with: reo model <id>');
+      ui.blank();
+      return;
+    }
+
+    case 'heal':
+    case 'fix-model': {
+      const { resolveClient, pickWorkingModel } = require('../src/llm');
+      const { updateConfig, rememberModel, lastGoodModel } = require('../src/config');
+      let client;
+      try {
+        client = resolveClient();
+      } catch (e) {
+        ui.error(e.message, e.hint);
+        process.exit(1);
+      }
+      const sp = ui.createSpinner('looking for a model that works with your key').start();
+      const pick = await pickWorkingModel(client, { prefer: lastGoodModel(client.providerId) });
+      sp.stop();
+      if (!pick.model) {
+        ui.error('No working model found on this key.');
+        ui.info('Run `reo models` to inspect, or `reo setup` to change provider.');
+        process.exit(1);
+      }
+      updateConfig({ model: pick.model });
+      rememberModel(client.providerId, pick.model);
+      ui.success(`Model set to ${theme.text(pick.model)} ${theme.faint('(' + pick.source + ')')}`);
       return;
     }
 
