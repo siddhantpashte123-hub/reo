@@ -1,0 +1,47 @@
+{
+  "name": "reo-code",
+  "version": "1.0.0",
+  "description": "Reo Code - self-hosted, subscription-free AI coding agent for your VPS. Claude-Code-style terminal UI + web dashboard, powered by Groq / OpenRouter / any OpenAI-compatible API.",
+  "license": "MIT",
+  "author": "Reo Code contributors",
+  "homepage": "https://github.com/siddhantpashte123-hub/reo#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/siddhantpashte123-hub/reo.git"
+  },
+  "bugs": {
+    "url": "https://github.com/siddhantpashte123-hub/reo/issues"
+  },
+  "bin": {
+    "reo": "./bin/reo.js"
+  },
+  "main": "src/index.js",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node bin/reo.js",
+    "web": "node bin/reo.js web",
+    "setup": "node bin/reo.js setup",
+    "test": "node --test test/*.test.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "install.sh",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "ai",
+    "agent",
+    "claude-code",
+    "groq",
+    "openrouter",
+    "vps",
+    "cli",
+    "self-hosted"
+  ],
+  "dependencies": {}
+}

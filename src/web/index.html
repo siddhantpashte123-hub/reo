@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en" data-theme="reo">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<title>Reo Code</title>
+<link rel="icon" href="/assets/favicon.svg" />
+<link rel="stylesheet" href="/assets/app.css" />
+</head>
+<body>
+<div id="app" class="app">
+
+  <!-- ───────────────────────── sidebar ───────────────────────── -->
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <div class="brand-mark">✻</div>
+      <div class="brand-text">
+        <div class="brand-name">Reo<span>Code</span></div>
+        <div class="brand-sub">self-hosted agent</div>
+      </div>
+      <button class="icon-btn sidebar-collapse" id="collapseBtn" title="Collapse">‹</button>
+    </div>
+
+    <button class="new-chat" id="newChatBtn">
+      <span class="plus">+</span> New session
+    </button>
+
+    <nav class="side-scroll">
+      <div class="side-section">
+        <div class="side-title">Recent</div>
+        <div id="sessionList" class="session-list"></div>
+      </div>
+
+      <div class="side-section">
+        <div class="side-title">Servers <button class="mini" id="refreshProc">↻</button></div>
+        <div id="serverList" class="server-list">
+          <div class="empty-hint">Nothing running yet</div>
+        </div>
+      </div>
+    </nav>
+
+    <div class="side-footer">
+      <button class="side-action" id="setupBtn">
+        <span class="dot" id="connDot"></span>
+        <span class="side-action-text">
+          <strong id="modelLabel">no model</strong>
+          <small id="providerLabel">run setup</small>
+        </span>
+        <span class="chev">›</span>
+      </button>
+    </div>
+  </aside>
+
+  <!-- ───────────────────────── main ───────────────────────── -->
+  <main class="main">
+    <header class="topbar">
+      <button class="icon-btn mobile-only" id="menuBtn">☰</button>
+      <div class="crumbs">
+        <span class="crumb-title" id="sessionTitle">New session</span>
+        <span class="crumb-cwd" id="cwdLabel"></span>
+      </div>
+      <div class="top-actions">
+        <button class="chip" id="approveChip" title="Approval mode">
+          <span class="chip-dot"></span><span id="approveLabel">ask</span>
+        </button>
+        <button class="chip ghost" id="portsBtn" title="Listening ports">ports</button>
+        <button class="icon-btn" id="themeBtn" title="Toggle light/dark">◐</button>
+      </div>
+    </header>
+
+    <section class="chat" id="chat">
+      <div class="chat-inner" id="chatInner">
+        <div class="welcome" id="welcome">
+          <div class="welcome-art">✻</div>
+          <h1>What are we building<span class="accent">?</span></h1>
+          <p class="welcome-sub">Your own AI engineer on this VPS. Full file access, shell, servers and public links — no subscription, your key.</p>
+          <div class="suggestions" id="suggestions">
+            <button data-prompt="Build a tic tac toe game with a clean dark UI and run it on a free port, then give me the link.">
+              <span class="s-ico">🎮</span><span>Build a tic tac toe game and give me a link</span>
+            </button>
+            <button data-prompt="Set up a FastAPI service with a /health endpoint, run it on port 8000 and show me the logs.">
+              <span class="s-ico">⚡</span><span>Spin up a FastAPI service</span>
+            </button>
+            <button data-prompt="Look at this repository, explain the architecture and write AGENTS.md.">
+              <span class="s-ico">📁</span><span>Explain this repo & write AGENTS.md</span>
+            </button>
+            <button data-prompt="Install nginx, serve a landing page from /var/www/reo and expose it publicly.">
+              <span class="s-ico">🌐</span><span>Host a landing page publicly</span>
+            </button>
+          </div>
+        </div>
+        <div id="messages" class="messages"></div>
+      </div>
+      <button class="scroll-btn" id="scrollBtn" hidden>↓ latest</button>
+    </section>
+
+    <footer class="composer-wrap">
+      <div class="composer" id="composer">
+        <textarea id="input" rows="1" placeholder="Ask Reo to build, fix, deploy…  (⏎ send · ⇧⏎ newline)"></textarea>
+        <div class="composer-bar">
+          <div class="composer-left">
+            <button class="pill" id="attachBtn" title="Slash commands">/</button>
+            <span class="ctx-hint" id="tokenHint"></span>
+          </div>
+          <div class="composer-right">
+            <button class="stop-btn" id="stopBtn" hidden>■ Stop</button>
+            <button class="send-btn" id="sendBtn" title="Send">
+              <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 12l16-8-6 8 6 8z" fill="currentColor"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="foot-note">Reo Code runs commands on <strong>this machine</strong>. Keep your dashboard token private.</div>
+    </footer>
+  </main>
+
+  <!-- ───────────────────────── right panel ───────────────────────── -->
+  <aside class="rail" id="rail">
+    <div class="rail-head">
+      <span>Activity</span>
+      <button class="icon-btn" id="railClose">×</button>
+    </div>
+    <div class="rail-body" id="railBody">
+      <div class="rail-empty">Tool calls, servers and links appear here.</div>
+    </div>
+  </aside>
+
+  <!-- ───────────────────────── overlays ───────────────────────── -->
+  <div class="backdrop" id="backdrop" hidden></div>
+
+  <!-- setup modal -->
+  <div class="modal" id="setupModal" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <div class="modal-eyebrow">one-time setup</div>
+          <h2>Connect your model</h2>
+          <p class="modal-sub">Bring your own key — Groq and OpenRouter both have free tiers. Nothing is billed by Reo.</p>
+        </div>
+        <button class="icon-btn" id="setupClose">×</button>
+      </div>
+
+      <div class="setup-steps">
+        <div class="step-block">
+          <div class="step-label"><span class="step-num">1</span> Choose provider</div>
+          <div class="provider-grid" id="providerGrid"></div>
+        </div>
+
+        <div class="step-block" id="keyBlock">
+          <div class="step-label"><span class="step-num">2</span> API key</div>
+          <div class="field-row">
+            <input id="apiKeyInput" class="field" type="password" placeholder="paste your API key" autocomplete="off" spellcheck="false" />
+            <button class="ghost-btn" id="keyToggle">show</button>
+          </div>
+          <div class="field-hint" id="keyHint"></div>
+          <div class="field-row" id="baseUrlRow" hidden>
+            <input id="baseUrlInput" class="field" placeholder="https://api.example.com/v1" spellcheck="false" />
+          </div>
+        </div>
+
+        <div class="step-block">
+          <div class="step-label"><span class="step-num">3</span> Model</div>
+          <div class="model-list" id="modelList"></div>
+          <div class="field-row model-manual">
+            <input id="modelInput" class="field" placeholder="or type any model id" spellcheck="false" />
+          </div>
+        </div>
+
+        <div class="setup-error" id="setupError" hidden></div>
+      </div>
+
+      <div class="modal-foot">
+        <button class="ghost-btn" id="setupCancel">Cancel</button>
+        <button class="primary-btn" id="setupSave"><span class="btn-label">Verify & save</span><span class="btn-spinner" hidden></span></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- generic sheet (ports / approvals / questions) -->
+  <div class="modal small" id="sheetModal" hidden>
+    <div class="modal-card sheet-card">
+      <div class="modal-head">
+        <h2 id="sheetTitle">Title</h2>
+        <button class="icon-btn" id="sheetClose">×</button>
+      </div>
+      <div class="sheet-body" id="sheetBody"></div>
+      <div class="modal-foot" id="sheetFoot"></div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toasts"></div>
+</div>
+<script src="/assets/app.js"></script>
+</body>
+</html>

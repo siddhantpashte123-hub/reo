@@ -1,1 +1,205 @@
-# reo
+# ✻ Reo Code
+
+**Claude Code ka feel, bina subscription ke.** Apne VPS pe chalne wala AI coding agent —
+apni API key (Groq free tier / OpenRouter / kuch bhi OpenAI-compatible) laao, aur poori
+machine tumhare haath mein: files, shell, servers, aur public links.
+
+```
+  ██████╗ ███████╗ ██████╗
+  ██╔══██╗██╔════╝██╔═══██╗
+  ██████╔╝█████╗  ██║   ██║      your VPS · your key · zero subscription
+  ██╔══██╗██╔══╝  ██║   ██║
+  ██║  ██║███████╗╚██████╔╝
+  ╚═╝  ╚═╝╚══════╝ ╚═════╝
+```
+
+---
+
+## 1. Install (ek command)
+
+VPS pe SSH karo, phir:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/siddhantpashte123-hub/reo/main/install.sh | bash
+```
+
+Installer khud hi:
+- Node.js 18+ (missing ho to), `git`, `ssh`, `ripgrep` install karta hai
+- Reo Code ko `~/.reo-app` mein daalta hai aur `reo` command global banata hai
+- Setup wizard chalu karta hai:
+
+```
+1. Provider chuno  →  1) Groq   2) OpenRouter   3) OpenAI   4) Other
+2. API key paste karo (Groq free tier: console.groq.com/keys)
+3. Model chuno
+4. Connection verify → done ✔
+```
+
+Kuch bhi tumhari taraf se charge nahi hota — key tumhari, provider tumhara.
+
+**Bina installer ke (manual):**
+
+```bash
+git clone https://github.com/siddhantpashte123-hub/reo.git
+cd reo && npm link            # `reo` command
+reo setup                     # wizard
+```
+
+---
+
+## 2. Use karna
+
+```bash
+reo                                  # interactive agent (REPL)
+reo "tic tac toe game banao aur port 3000 pe chalao"   # one-shot
+reo web                             # premium web dashboard (default :4317)
+reo web --port 8080 --host 0.0.0.0
+reo tunnel 3000                     # kisi bhi port ka public pinggy link
+reo doctor                          # machine + provider health check
+reo status                          # config dekho
+reo model llama-3.3-70b-versatile   # model switch
+reo setup --reset                   # provider/key dobara set karo
+```
+
+### REPL ke andar
+| command | kaam |
+|---|---|
+| `/setup` | provider / key / model badlo |
+| `/model <id>` | model switch |
+| `/status` | config, key, tokens |
+| `/ps`, `/logs <id>`, `/kill <id>` | background servers |
+| `/link <port>` | pinggy public link |
+| `/port` | listening ports |
+| `/todos` | current task plan |
+| `/approve` | ask ↔ auto approval mode |
+| `/web` | dashboard start karo |
+| `/clear`, `/exit` | naya session, quit |
+
+---
+
+## 3. Ye kya kya kar sakta hai
+
+| Tool | Kaam |
+|---|---|
+| `read_file` / `write_file` / `edit_file` | poori machine ki files padhna, likhna, edit karna |
+| `list_files` / `search` | repo explore, ripgrep search |
+| `shell` | koi bhi bash command (apt, git, systemctl, curl…) |
+| `start_server` / `get_logs` / `stop_process` | dev servers background mein chalana + logs |
+| `share_port` / `stop_tunnel` | **pinggy.io** se public https link |
+| `http_request` | apne hi server/API test karna |
+| `todo_write` | multi-step plan track karna |
+| `ask_user` | jab decision block kar raha ho |
+
+Example flow — *"tic tac toe game banao"*:
+
+1. Agent plan banata hai (`todo_write`)
+2. Files likhta hai (`write_file`)
+3. Server start karta hai (`start_server` → port 3000)
+4. Logs check karta hai, curl se test karta hai
+5. Jab tum bolo **"link do"** → `share_port` → `https://xxxx.pinggy.link` 💫
+
+### Approval (safety)
+Destructive commands (`rm -rf /`, `mkfs`, `dd of=/dev/sd*`, fork bomb, shutdown…)
+automatically confirm maangte hain — terminal mein ya dashboard mein ek click se.
+`reo --yes`, `/approve` se auto mode on ho sakta hai.
+
+---
+
+## 4. Web dashboard
+
+```bash
+reo web
+```
+
+- Warm charcoal + peach theme, mobile-friendly
+- Streaming chat, live tool cards, inline approvals, public-link cards
+- Sessions history, running servers + logs, listening ports ka "Share" button
+- Token-protected (link mein `?token=` hota hai)
+
+Remote VPS pe kholein: `reo web --port 4317` phir `reo tunnel 4317` → secure https URL.
+
+---
+
+## 5. Providers
+
+| Provider | Base URL | Free tier | Notes |
+|---|---|---|---|
+| **Groq** | `https://api.groq.com/openai/v1` | ✅ | sabse fast, Llama 3.3 70B / GPT-OSS / Kimi K2 |
+| **OpenRouter** | `https://openrouter.ai/api/v1` | ✅ (`:free` models) | 300+ models, ek key |
+| **OpenAI** | `https://api.openai.com/v1` | ❌ | official |
+| **Other / self-hosted** | e.g. `http://localhost:11434/v1` | ✅ | Ollama, vLLM, Together, DeepSeek… |
+
+Keys `~/.reo/.env` mein `chmod 600` ke saath rehti hain. Kuch bhi cloud pe nahi jaata
+siwaay tumhare chune hue provider ke.
+
+---
+
+## 6. Config
+
+```
+~/.reo/
+├── config.json     # provider, model, approve mode, web port
+├── .env            # API keys (600)
+├── sessions/       # har chat ka JSON
+└── logs/
+```
+
+Apna provider env se bhi de sakte ho:
+
+```bash
+export GROQ_API_KEY=gsk_...
+export OPENROUTER_API_KEY=sk-or-...
+```
+
+---
+
+## 7. Requirements
+
+- Linux VPS (Ubuntu/Debian/Fedora/Alpine) ya macOS — koi bhi jahan Node ho
+- Node.js **18+** (installer khud install kar deta hai)
+- `ssh` client — pinggy tunnels ke liye (`openssh-client`)
+- Outbound internet
+
+---
+
+## 8. FAQ
+
+**Kya yeh free hai?** Reo khud free + open source hai. Sirf tumhare provider ka
+usage lagta hai — Groq/OpenRouter free tier se ₹0 mein chalta hai.
+
+**Data kahan jaata hai?** Files/commands tumhare VPS pe hi rehte hain. Sirf chat
+tumhare provider ko jaati hai.
+
+**Pinggy link kitni der chalta hai?** Free tunnel ~60 min. Band ho to dobara `/link <port>`.
+
+**Model tool-calling support karta hona chahiye?** Haan — agent tools use karta hai.
+Groq ka Llama 3.3 70B / GPT-OSS, OpenRouter ke free Qwen3-Coder / DeepSeek achhe hain.
+
+**Windows?** WSL2 use karo (`install.sh` wahi chalega).
+
+---
+
+## 9. Development
+
+```bash
+node bin/reo.js            # REPL
+node bin/reo.js web        # dashboard
+npm test                   # node:test suite
+```
+
+Structure:
+
+```
+bin/reo.js       CLI entry
+src/setup.js     wizard
+src/agent.js     tool-calling loop
+src/llm.js       OpenAI-compatible streaming client
+src/tools.js     file/shell/server/tunnel tools
+src/repl.js      terminal UI
+src/web.js  +  src/web/   dashboard (server + UI)
+install.sh       one-line VPS installer
+```
+
+---
+
+MIT © Reo Code · banaya gaya ek VPS, ek key, aur zero subscription ke liye.
