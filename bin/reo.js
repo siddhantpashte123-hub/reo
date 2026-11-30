@@ -26,6 +26,71 @@ function parseArgs(list) {
   return out;
 }
 
+/**
+ * `reo connect [key]` — the one-step path: paste a key, everything else is
+ * detected, verified and saved. No provider list, no model list, no questions.
+ */
+async function runConnect({ key, provider, model, base } = {}) {
+  const { connect, detectProvider } = require('../src/connect');
+  const { maskSecret, paths } = require('../src/config');
+
+  ui.blank();
+  console.log(ui.banner({ subtitle: 'connect · paste a key, the rest is automatic' }));
+  ui.blank();
+  console.log(ui.rule('api key'));
+
+  let apiKey = String(key || '').trim();
+  if (!apiKey) {
+    if (!ui.isTTY()) {
+      ui.error('No API key given.', 'Usage: reo connect <KEY>   (or run it in a terminal)');
+      process.exit(1);
+    }
+    ui.info('Works with Google Gemini (free, no card), Groq, OpenRouter or OpenAI.');
+    ui.info('Key shapes: groq gsk_…  ·  openrouter sk-or-…  ·  gemini AQ.…/AIza…  ·  openai sk-…');
+    apiKey = await ui.ask('Paste your API key', { mask: true });
+    if (!apiKey) {
+      ui.error('No key entered.', 'Get a free one at https://aistudio.google.com/api-keys');
+      process.exit(1);
+    }
+  }
+
+  const guessed = provider || detectProvider(apiKey);
+  const sp = ui.createSpinner('figuring out which provider this key belongs to…').start();
+  let result;
+  try {
+    result = await connect({ apiKey, providerId: provider, model, baseUrl: base, onProgress: (m) => sp.update(m) });
+    sp.stop();
+  } catch (e) {
+    sp.stop();
+    ui.error(e.message);
+    for (const t of e.tried || []) ui.info(`${t.label} → ${t.reason}`);
+    if (e.hint) for (const h of String(e.hint).split('\n')) ui.info(h);
+    process.exit(1);
+  }
+
+  ui.blank();
+  console.log(
+    ui.box(
+      [
+        theme.bold(theme.brandSoft('Connected')) + theme.faint('  ·  zero questions, ready to build'),
+        '',
+        `${theme.muted('provider')}   ${theme.text(result.provider.label)}${guessed ? theme.faint('  (detected from key)') : ''}`,
+        `${theme.muted('model')}      ${theme.text(result.model)} ${
+          result.verified ? theme.success('✓ verified') : theme.warn('(provider busy — will verify on first chat)')
+        }`,
+        `${theme.muted('key')}        ${theme.faint(maskSecret(apiKey))}`,
+        `${theme.muted('models')}     ${theme.faint(String(result.models) + ' on your key · answered in ' + result.ms + 'ms')}`,
+        '',
+        theme.muted('Saved to ') + theme.faint(paths.config),
+      ],
+      { title: 'reo' }
+    )
+  );
+  ui.blank();
+  console.log('  ' + theme.muted('Start now: ') + theme.bold(theme.brand('reo')) + theme.muted('   ·   dashboard: ') + theme.brand('reo web'));
+  ui.blank();
+}
+
 function help() {
   ui.blank();
   console.log(ui.banner({ subtitle: 'self-hosted AI coding agent' }));
@@ -34,6 +99,7 @@ function help() {
   console.log(`
   ${theme.brand('reo')}                     ${theme.muted('start the interactive agent')}
   ${theme.brand('reo')} ${theme.faint('"<task>"')}           ${theme.muted('one-shot: do the task, print result, exit')}
+  ${theme.brand('reo connect')} ${theme.faint('[key]')}      ${theme.muted('paste a key — provider + model set themselves')}
   ${theme.brand('reo setup')}               ${theme.muted('pick provider · paste key · choose model')}
   ${theme.brand('reo web')}                 ${theme.muted('premium browser dashboard (default :4317)')}
   ${theme.brand('reo tunnel')} ${theme.faint('<port>')}      ${theme.muted('public https link via pinggy.io')}
@@ -79,6 +145,12 @@ async function main() {
   if (argv.help || argv.h || cmd === 'help') return help();
 
   switch (cmd) {
+    case 'connect':
+    case 'login': {
+      await runConnect({ key: argv.key || (argv._ && argv._[1]) || '', provider: argv.provider, model: argv.model, base: argv.base });
+      return;
+    }
+
     case 'setup':
     case 'init': {
       await runSetup({
@@ -148,7 +220,7 @@ async function main() {
       const { checkEnvironment } = require('../src/setup');
       const { readConfig, getSecret, paths } = require('../src/config');
       const { getProvider } = require('../src/providers');
-      const { resolveClient, ping } = require('../src/llm');
+      const { resolveClient, ping } = require("../src/llm");
       const { maskSecret } = require('../src/config');
       ui.blank();
       console.log(ui.rule('machine'));
@@ -295,7 +367,7 @@ async function main() {
         ui.error('No working model found on this key.');
         for (const t of found.tried || []) console.log('    ' + theme.faint(t.id + ' → ' + t.error));
         if (found.available?.length) ui.info('Available ids: ' + found.available.slice(0, 10).join(', '));
-        ui.info('Run `reo models` to inspect, or `reo setup` to change provider.');
+        ui.info('Run `reo models` to inspect, or `reo connect` to change provider.');
         process.exit(1);
       }
       const pick = found;

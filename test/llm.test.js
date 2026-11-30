@@ -292,3 +292,84 @@ test('a stalled stream after output is not silently re-sent', async () => {
   assert.strictEqual(chats, 1, 'must not re-POST a half-streamed reply');
   assert.match(err.message, /stalled/i);
 });
+
+test('ping gives up instead of hanging forever', async () => {
+  const s = await mockServer((req) => req.resume()); // never answers
+  const { ping, ReoError, TIMEOUTS } = require('../src/llm');
+  const saved = TIMEOUTS.ping;
+  TIMEOUTS.ping = 400;
+  const t0 = Date.now();
+  const err = await ping({ ...client, baseUrl: `http://127.0.0.1:${s.address().port}/v1` }).catch((e) => e);
+  TIMEOUTS.ping = saved;
+  s.close();
+  assert.ok(err instanceof ReoError);
+  assert.strictEqual(err.code, 'timeout');
+  assert.ok(Date.now() - t0 < 3000, 'must not hang');
+});
+
+test('idle watchdog reports a stalled stream', async () => {
+  const s = await mockServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n');
+  });
+  const { withIdleWatchdog } = require('../src/llm');
+  const res = await fetch(`http://127.0.0.1:${s.address().port}/`);
+  const reader = withIdleWatchdog(res, 300).getReader();
+  assert.ok((await reader.read()).value);
+  await assert.rejects(() => reader.read(), (e) => e.stalled === true && e.code === 'timeout');
+  s.close();
+});
+
+test('a stalled stream after output is not silently re-sent', async () => {
+  let chats = 0;
+  const s = await mockServer((req, res) => {
+    chats++;
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n');
+  });
+  const { streamChat, TIMEOUTS, ReoError } = require('../src/llm');
+  const saved = TIMEOUTS.idle;
+  TIMEOUTS.idle = 300;
+  let text = '';
+  const err = await streamChat({
+    client: { ...client, baseUrl: `http://127.0.0.1:${s.address().port}/v1` },
+    messages: [{ role: 'user', content: 'hi' }],
+    onDelta: (t) => (text += t),
+  }).catch((e) => e);
+  TIMEOUTS.idle = saved;
+  s.close();
+  assert.strictEqual(text, 'partial');
+  assert.ok(err instanceof ReoError);
+  assert.strictEqual(chats, 1, 'must not re-POST a half-streamed reply');
+  assert.match(err.message, /stalled/i);
+});
+
+test('rate-limit waits are whole seconds and capped', () => {
+  const { pickWait, MAX_RATE_WAIT } = require('../src/llm');
+  const w = pickWait({ retryAfter: 60 }, 1);
+  assert.ok(w <= MAX_RATE_WAIT);
+  assert.strictEqual(Math.ceil(w), Math.ceil(Number(w.toFixed(2))));
+  assert.ok(pickWait({}, 3) <= MAX_RATE_WAIT);
+});
+
+test('a provider with a fallback key gets no rate-limit retries (switch instead)', async () => {
+  const s = await mockServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.writeHead(429, { 'Content-Type': 'application/json', 'retry-after': '5' });
+      res.end('{"error":{"message":"quota exceeded"}}');
+    });
+  });
+  const notices = [];
+  const t0 = Date.now();
+  const err = await streamChat({
+    client: { ...client, baseUrl: `http://127.0.0.1:${s.address().port}/v1` },
+    messages: [{ role: 'user', content: 'hi' }],
+    maxRateRetries: 0,
+    onRetry: (n) => notices.push(n),
+  }).catch((e) => e);
+  s.close();
+  assert.strictEqual(err.code, 'rate_limit');
+  assert.strictEqual(notices.length, 0, 'must not wait when another key can take over');
+  assert.ok(Date.now() - t0 < 2000);
+});

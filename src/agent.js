@@ -12,12 +12,13 @@ const {
   pickWorkingModel,
   findVerifiedModel,
   listRemoteModels,
+  probeModels,
   normalizeModelId,
 } = require('./llm');
 const { toOpenAITools, execute } = require('./tools');
 const { buildSystemPrompt } = require('./prompt');
-const { readConfig, updateConfig, rememberModel, lastGoodModel } = require('./config');
-const { getProvider } = require('./providers');
+const { readConfig, updateConfig, rememberModel, lastGoodModel, getSecret } = require('./config');
+const { getProvider, ORDER } = require('./providers');
 
 const MAX_TOOL_RESULT = 30000;
 
@@ -39,6 +40,68 @@ function sanitizeHistory(messages) {
   });
 }
 
+/** Is a custom endpoint configured (proxy, gateway, local model server)? */
+function usesCustomBase(client) {
+  const def = getProvider(client.providerId)?.baseUrl;
+  return !!(client.baseUrl && def && client.baseUrl.replace(/\/$/, '') !== def.replace(/\/$/, ''));
+}
+
+/** Does any other provider have a key saved? (decides retry-vs-switch) */
+function hasFallbackKey(client) {
+  return ORDER.some((id) => {
+    if (id === client.providerId) return false;
+    const p = getProvider(id);
+    return !!(p && p.keyEnv && getSecret(p.keyEnv));
+  });
+}
+
+/**
+ * Free-tier reality: one provider runs out of requests/tokens mid-task.
+ * Rather than dying, move to the next provider the user already has a key for.
+ * Each candidate is verified first, so we never switch onto a dead model.
+ */
+async function findFallbackClient(client, { onNotice } = {}) {
+  const tried = [];
+  for (const id of ORDER) {
+    if (id === client.providerId) continue;
+    const provider = getProvider(id);
+    if (!provider || !provider.keyEnv) continue;
+    const apiKey = getSecret(provider.keyEnv);
+    if (!apiKey) continue;
+    const candidate = {
+      providerId: id,
+      provider,
+      apiKey,
+      // through the same gateway when the user runs one, else the real endpoint
+      baseUrl: (client.customBase && client.baseUrl) || provider.baseUrl,
+      model: null,
+      temperature: client.temperature,
+      maxTokens: client.maxTokens,
+      customBase: !!client.customBase,
+    };
+    const probe = await probeModels(candidate).catch(() => ({ ok: false }));
+    if (!probe.ok) {
+      tried.push(id);
+      continue;
+    }
+    const found = await findVerifiedModel({ ...candidate, model: probe.models[0] }, { limit: 2 }).catch(() => ({ model: null }));
+    if (!found.model) {
+      tried.push(id);
+      continue;
+    }
+    onNotice?.({
+      kind: 'fallback',
+      message: `Out of quota on ${client.provider.label} — switching to ${provider.label} (${found.model})`,
+      from: client.provider.label,
+      to: provider.label,
+      model: found.model,
+    });
+    return { ...candidate, model: found.model, __switched: true };
+  }
+  if (tried.length) onNotice?.({ kind: 'fallback-none', tried });
+  return null;
+}
+
 /**
  * @param {object} opts
  * @param {Array} opts.messages       mutable conversation array (system excluded)
@@ -57,6 +120,11 @@ async function runAgent({ messages, cwd, hooks = {}, signal, client: clientOverr
   let steps = 0;
   let finalText = '';
   let toolsUsed = 0;
+  let switched = false;
+  let activeClient = { ...client, customBase: usesCustomBase(client) };
+  // if another key is saved, a 429 should switch providers immediately instead
+  // of making the user watch retry countdowns
+  const fallbackReady = hasFallbackKey(activeClient);
   const usedTools = new Set();
 
   const ctx = {
@@ -79,25 +147,43 @@ async function runAgent({ messages, cwd, hooks = {}, signal, client: clientOverr
     let toolCalls = [];
     let partialToolName = '';
 
-    const res = await streamWithHeal({
-      client,
-      messages: payload,
-      tools,
-      signal,
-      hooks,
-      onRetry: (info) => hooks.onNotice && hooks.onNotice({ kind: 'rate-limit', ...info }),
-      onDelta: (t) => {
-        assistantText += t;
-        hooks.onAssistantDelta && hooks.onAssistantDelta(t);
-      },
-      onReasoning: (t) => hooks.onReasoning && hooks.onReasoning(t),
-      onToolCallDelta: (i, tc) => {
-        if (tc.function?.name) {
-          partialToolName = tc.function.name;
-          hooks.onToolName && hooks.onToolName(i, tc.function.name);
-        }
-      },
-    });
+    const attemptStream = (cli) =>
+      streamWithHeal({
+        client: cli,
+        messages: payload,
+        tools,
+        signal,
+        hooks,
+        maxRateRetries: fallbackReady ? 0 : 2,
+        onRetry: (info) => hooks.onNotice && hooks.onNotice({ kind: 'rate-limit', ...info }),
+        onDelta: (t) => {
+          assistantText += t;
+          hooks.onAssistantDelta && hooks.onAssistantDelta(t);
+        },
+        onReasoning: (t) => hooks.onReasoning && hooks.onReasoning(t),
+        onToolCallDelta: (i, tc) => {
+          if (tc.function?.name) {
+            partialToolName = tc.function.name;
+            hooks.onToolName && hooks.onToolName(i, tc.function.name);
+          }
+        },
+      });
+
+    let res;
+    try {
+      res = await attemptStream(activeClient);
+    } catch (err) {
+      const quota = err && (err.code === 'rate_limit' || err.status === 429);
+      // only switch at a clean step boundary, only once per run, and never
+      // after the user has already seen part of a reply
+      if (!quota || switched || assistantText) throw err;
+      const next = await findFallbackClient(activeClient, { onNotice: hooks.onNotice }).catch(() => null);
+      if (!next) throw err;
+      switched = true;
+      activeClient = next;
+      messages.push({ role: 'system', content: `(switched provider to ${next.provider.label}; continue the same task)` });
+      continue;
+    }
 
     toolCalls = res.toolCalls || [];
     // Some non-tool models inline a JSON tool call as text — ignore, just show text.
@@ -201,4 +287,12 @@ async function streamWithHeal(args) {
   }
 }
 
-module.exports = { runAgent, clipResult, sanitizeHistory, streamWithHeal };
+module.exports = {
+  runAgent,
+  clipResult,
+  sanitizeHistory,
+  streamWithHeal,
+  findFallbackClient,
+  hasFallbackKey,
+  usesCustomBase,
+};
