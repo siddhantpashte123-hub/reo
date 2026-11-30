@@ -1,8 +1,9 @@
 'use strict';
 /**
  * Reo Code — provider registry
- * Groq, OpenRouter, OpenAI and any OpenAI-compatible endpoint share one
- * chat-completions wire format, so one client serves them all.
+ * Groq, Google Gemini, OpenRouter, OpenAI and any OpenAI-compatible endpoint
+ * share one chat-completions wire format, so one client serves them all.
+ * All of them have a free tier — Gemini's is the most generous for agents.
  */
 
 const PROVIDERS = {
@@ -25,6 +26,26 @@ const PROVIDERS = {
       { id: 'moonshotai/kimi-k2-instruct', label: 'Kimi K2 Instruct' },
       { id: 'qwen/qwen3-32b', label: 'Qwen 3 32B' },
       { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B (if still available)' },
+      { id: 'custom', label: 'Other — type any model id from `reo models`' },
+    ],
+  },
+
+  gemini: {
+    id: 'gemini',
+    label: 'Google Gemini',
+    tagline: 'Free tier: 1,500 req/day · 1M context · no card needed.',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    keyEnv: 'GEMINI_API_KEY',
+    keyHint: 'Free key from aistudio.google.com/api-keys (no payment method)',
+    keyPrefix: 'AIza',
+    docs: 'https://aistudio.google.com/api-keys',
+    supportsTools: true,
+    // Gemini ids change often; `reo models` always asks the live endpoint.
+    models: [
+      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (free, recommended)', recommended: true },
+      { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite (free, fastest)' },
+      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (free, smarter/slower)' },
+      { id: 'gemini-3-flash', label: 'Gemini 3 Flash (if available)' },
       { id: 'custom', label: 'Other — type any model id from `reo models`' },
     ],
   },
@@ -85,7 +106,7 @@ const PROVIDERS = {
   },
 };
 
-const ORDER = ['groq', 'openrouter', 'openai', 'custom'];
+const ORDER = ['groq', 'gemini', 'openrouter', 'openai', 'custom'];
 
 function getProvider(id) {
   return PROVIDERS[id] || null;

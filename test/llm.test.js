@@ -125,3 +125,50 @@ test('pickWorkingModel falls back to a live id and remembers nothing bogus', asy
   assert.notStrictEqual(pick.model, 'llama-3.3-70b-versatile');
   assert.deepStrictEqual(pick.available.sort(), ['openai/gpt-oss-120b', 'qwen/qwen3-32b']);
 });
+
+test('429 carries retry-after and waits before retrying the same turn', async () => {
+  let hits = 0;
+  const s = await mockServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      hits++;
+      if (hits === 1) {
+        res.writeHead(429, { 'Content-Type': 'application/json', 'retry-after': '1' });
+        return res.end(JSON.stringify({ error: { message: 'Rate limit reached' } }));
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write('data: ' + JSON.stringify({ choices: [{ delta: { content: 'ok after wait' } }] }) + '\n\n');
+      res.write('data: [DONE]\n\n');
+      res.end();
+    });
+  });
+  const c = { ...client, baseUrl: `http://127.0.0.1:${s.address().port}/v1` };
+  const notices = [];
+  const started = Date.now();
+  const r = await streamChat({
+    messages: [{ role: 'user', content: 'hi' }],
+    client: c,
+    onRetry: (n) => notices.push(n),
+  });
+  s.close();
+  assert.strictEqual(r.text, 'ok after wait');
+  assert.strictEqual(notices.length, 1);
+  assert.ok(notices[0].waitSec >= 1, 'should honour retry-after');
+  assert.ok(Date.now() - started >= 900, 'should actually wait');
+});
+
+test('pickWait uses retry-after, else backoff, and never exceeds the cap', () => {
+  const { pickWait, MAX_AUTO_WAIT, ReoError } = require('../src/llm');
+  assert.strictEqual(pickWait(new ReoError('x', { retryAfter: 12 }), 1), 13);
+  assert.ok(pickWait(new ReoError('x', { retryAfter: 9999 }), 1) <= MAX_AUTO_WAIT);
+  const backoff = pickWait(new ReoError('x', {}), 2);
+  assert.ok(backoff > 3 && backoff <= 21);
+});
+
+test('gemini is a first-class free provider', () => {
+  const { PROVIDERS } = require('../src/providers');
+  assert.ok(PROVIDERS.gemini, 'gemini provider must exist');
+  assert.match(PROVIDERS.gemini.baseUrl, /generativelanguage\.googleapis\.com\/v1beta\/openai$/);
+  assert.strictEqual(PROVIDERS.gemini.keyEnv, 'GEMINI_API_KEY');
+  assert.ok(PROVIDERS.gemini.models.some((m) => m.recommended));
+});

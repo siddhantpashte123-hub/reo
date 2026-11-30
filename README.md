@@ -29,7 +29,7 @@ Installer khud hi:
 - Setup wizard chalu karta hai:
 
 ```
-1. Provider chuno  →  1) Groq   2) OpenRouter   3) OpenAI   4) Other
+1. Provider chuno  →  1) Groq   2) Google Gemini (free, recommended)   3) OpenRouter   4) OpenAI   5) Other
 2. API key paste karo (Groq free tier: console.groq.com/keys)
 3. Model chuno
 4. Connection verify → done ✔
@@ -129,7 +129,8 @@ Remote VPS pe kholein: `reo web --port 4317` phir `reo tunnel 4317` → secure h
 
 | Provider | Base URL | Free tier | Notes |
 |---|---|---|---|
-| **Groq** | `https://api.groq.com/openai/v1` | ✅ | sabse fast, Llama 3.3 70B / GPT-OSS / Kimi K2 |
+| **Google Gemini** | `https://generativelanguage.googleapis.com/v1beta/openai` | ✅ **1,500 req/day** | agent ke liye best free option · 1M context · **no card** |
+| **Groq** | `https://api.groq.com/openai/v1` | ✅ | sabse fast, par free me 8K tokens/min (jaldi 429) |
 | **OpenRouter** | `https://openrouter.ai/api/v1` | ✅ (`:free` models) | 300+ models, ek key |
 | **OpenAI** | `https://api.openai.com/v1` | ❌ | official |
 | **Other / self-hosted** | e.g. `http://localhost:11434/v1` | ✅ | Ollama, vLLM, Together, DeepSeek… |
@@ -273,3 +274,36 @@ Reo ab isko khud handle karta hai:
    - *404 Not Found / html* → base URL galat (should end in `/v1`)
    - *401/403* → API key galat → `reo setup --reset`
    - *ECONNREFUSED / fetch failed* → network/proxy → `curl -sI <baseUrl>/models`
+
+
+---
+
+## 12. Rate limit (HTTP 429) — kaise thik karein
+
+Free tiers ki hard limits hoti hain (Groq free: **30 req/min, 8,000 tokens/min,
+200,000 tokens/day** — ek agent turn me hi khatam ho jaata hai).
+
+**Reo ab khud wait karta hai:** 429 aaya to provider ka `retry-after` padh ke
+screen pe countdown dikhata hai aur **wahi turn continue** karta hai:
+
+```
+▲ Rate limited — waiting 23s, then continuing (attempt 1/3 · rate_limit)
+```
+
+65s se zyada wait ho to control tumhe deta hai (taaki terminal block na rahe).
+
+**Stuck ho to sabse fast fix — provider badlo:**
+
+```bash
+reo setup --reset        # → 2) Google Gemini (free, 1,500 req/day, no card)
+reo doctor               # → Provider OK
+```
+
+Ya chhota model / chhote tasks:
+
+```bash
+reo model openai/gpt-oss-20b      # kam tokens = kam throttling
+```
+
+Groq pe hi kaam karna ho: card add karo (limits ~10x), ya
+`~/.reo/config.json` me `maxTokens` kam karo (4096 → 2048).
