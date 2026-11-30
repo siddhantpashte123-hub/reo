@@ -162,17 +162,25 @@ install_reo
 # refresh PATH for this shell
 export PATH="$BIN_DIR:$HOME/.local/bin:$PATH"
 
-step "Launching setup"
-say "  ${GREY}Pick a provider, paste your key. Nothing is charged by Reo.${R}"
-say ""
-if need reo; then
-  reo setup || true
+# `curl … | bash` uses stdin for the script itself, so the wizard needs a real
+# terminal. Re-attach /dev/tty when we have one; otherwise just tell the user.
+REO_CMD="reo"
+if ! need reo; then REO_CMD="node $INSTALL_DIR/bin/reo.js"; fi
+
+if [ "${REO_NO_SETUP:-0}" = "1" ]; then
+  step "Skipping setup (REO_NO_SETUP=1)"
+elif [ -r /dev/tty ] && [ -w /dev/tty ]; then
+  step "Launching setup"
+  say "  ${GREY}Pick a provider, paste your key. Nothing is charged by Reo.${R}"
+  say ""
+  $REO_CMD setup < /dev/tty || true
 else
-  node "$INSTALL_DIR/bin/reo.js" setup || true
+  warn "No terminal available — run setup yourself:"
+  say "    ${PEACH}reo setup${R}"
 fi
 
 say ""
 printf "  ${GREEN}${B}You're all set.${R} Run ${PEACH}${B}reo${R} to start building, or ${PEACH}${B}reo web${R} for the dashboard.\n"
-say ""
+say "  ${GREY}Remote dashboard: ${R}${PEACH}reo web${R}${GREY} then ${R}${PEACH}reo tunnel 4317${R}"
 say "  ${GREY}docs: https://github.com/$REPO${R}"
 say ""
