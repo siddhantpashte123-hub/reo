@@ -1,0 +1,329 @@
+#!/usr/bin/env node
+'use strict';
+
+const { theme } = require('../src/theme');
+const ui = require('../src/ui');
+const { VERSION } = require('../src/version');
+
+const args = process.argv.slice(2);
+const argv = parseArgs(args);
+
+function parseArgs(list) {
+  const out = { _: [] };
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i];
+    if (a.startsWith('--')) {
+      const [k, v] = a.slice(2).split('=');
+      if (v !== undefined) out[k] = v;
+      else if (list[i + 1] && !list[i + 1].startsWith('-')) out[k] = list[++i];
+      else out[k] = true;
+    } else if (a.startsWith('-') && a.length > 1) {
+      out[a.slice(1)] = true;
+    } else {
+      out._.push(a);
+    }
+  }
+  return out;
+}
+
+function help() {
+  ui.blank();
+  console.log(ui.banner({ subtitle: 'self-hosted AI coding agent' }));
+  ui.blank();
+  console.log(ui.rule('usage'));
+  console.log(`
+  ${theme.brand('reo')}                     ${theme.muted('start the interactive agent')}
+  ${theme.brand('reo')} ${theme.faint('"<task>"')}           ${theme.muted('one-shot: do the task, print result, exit')}
+  ${theme.brand('reo setup')}               ${theme.muted('pick provider · paste key · choose model')}
+  ${theme.brand('reo web')}                 ${theme.muted('premium browser dashboard (default :4317)')}
+  ${theme.brand('reo tunnel')} ${theme.faint('<port>')}      ${theme.muted('public https link via pinggy.io')}
+  ${theme.brand('reo doctor')}              ${theme.muted('check machine, config and provider')}
+  ${theme.brand('reo status')}              ${theme.muted('show current config')}
+  ${theme.brand('reo model')} ${theme.faint('[id]')}         ${theme.muted('show or switch model')}
+  ${theme.brand('reo update')}              ${theme.muted('self-update from npm / git')}
+  ${theme.brand('reo version')}             ${theme.muted('print version')}
+`);
+  console.log(ui.rule('options'));
+  console.log(`
+  ${theme.brand('--cwd')} ${theme.faint('<dir>')}           ${theme.muted('run in another directory')}
+  ${theme.brand('--port')} ${theme.faint('<n>')}            ${theme.muted('web dashboard port')}
+  ${theme.brand('--yes')}                   ${theme.muted('auto-approve dangerous commands (use with care)')}
+  ${theme.brand('--provider')} ${theme.faint('<id>')}       ${theme.muted('groq | openrouter | openai | custom')}
+  ${theme.brand('--model')} ${theme.faint('<id>')}          ${theme.muted('override model')}
+  ${theme.brand('--reset')}                 ${theme.muted('with setup: forget previous provider')}
+`);
+  ui.blank();
+  console.log('  ' + theme.faint('Docs & issues: ') + theme.info('https://github.com/siddhantpashte123-hub/reo'));
+  ui.blank();
+}
+
+async function main() {
+  const cmd = argv._[0];
+  if (argv.cwd) {
+    try {
+      process.chdir(argv.cwd);
+    } catch (e) {
+      ui.error('Cannot cd into ' + argv.cwd + ': ' + e.message);
+      process.exit(1);
+    }
+  }
+
+  const { isConfigured, runSetup } = require('../src/setup');
+
+  if (argv.version || argv.v || cmd === 'version') {
+    console.log('Reo Code v' + VERSION + ' (node ' + process.version + ')');
+    return;
+  }
+  if (argv.help || argv.h || cmd === 'help') return help();
+
+  switch (cmd) {
+    case 'setup':
+    case 'init': {
+      await runSetup({
+        reset: !!argv.reset,
+        provider: argv.provider,
+        apiKey: argv.key,
+        model: argv.model,
+        baseUrl: argv.base,
+        skipPrompt: !ui.isTTY(),
+      });
+      return;
+    }
+
+    case 'web':
+    case 'dashboard':
+    case 'serve': {
+      if (!isConfigured()) {
+        ui.warn('No provider configured yet — setup first.');
+        await runSetup({});
+      }
+      const { startWebServer } = require('../src/web');
+      const { readConfig } = require('../src/config');
+      const cfg = readConfig();
+      await startWebServer({ port: Number(argv.port) || cfg.web.port, host: argv.host || '0.0.0.0', open: !argv['no-open'] });
+      // keep process alive; graceful shutdown
+      const shutdown = () => {
+        ui.blank();
+        ui.info('Dashboard stopped.');
+        process.exit(0);
+      };
+      process.on('SIGINT', shutdown);
+      process.on('SIGTERM', shutdown);
+      return;
+    }
+
+    case 'tunnel': {
+      const port = Number(argv._[1] || argv.port);
+      if (!port) {
+        ui.error('Usage: reo tunnel <port>');
+        process.exit(1);
+      }
+      const { execute } = require('../src/tools');
+      const sp = ui.createSpinner(`opening pinggy tunnel on :${port}`).start();
+      const res = await execute('share_port', { port }, { cwd: process.cwd() });
+      sp.stop();
+      if (res.ok) {
+        ui.blank();
+        console.log(ui.box([theme.success(theme.bold(res.url)), '', theme.faint('Ctrl-C to close · free tunnels last ~60 min')], {
+          title: 'public link',
+          color: theme.success,
+        }));
+        ui.blank();
+        console.log(theme.faint('  keep this running…'));
+        process.on('SIGINT', () => {
+          execute('stop_tunnel', { id: res.id }, {}).finally(() => process.exit(0));
+        });
+        setInterval(() => {}, 1 << 30);
+      } else {
+        ui.error(res.error || 'tunnel failed');
+        if (res.hint) ui.info(res.hint);
+        process.exit(1);
+      }
+      return;
+    }
+
+    case 'doctor': {
+      const { checkEnvironment } = require('../src/setup');
+      const { readConfig, getSecret, paths } = require('../src/config');
+      const { getProvider } = require('../src/providers');
+      const { resolveClient, ping } = require('../src/llm');
+      const { maskSecret } = require('../src/config');
+      ui.blank();
+      console.log(ui.rule('machine'));
+      await checkEnvironment();
+      ui.blank();
+      console.log(ui.rule('config'));
+      const cfg = readConfig();
+      console.log(ui.table(
+        ['key', 'value'],
+        [
+          ['provider', cfg.provider || '—'],
+          ['model', cfg.model || '—'],
+          ['base url', cfg.baseUrl || '—'],
+          ['approve', cfg.agent.approveMode],
+          ['home', paths.home],
+        ]
+      ));
+      ui.blank();
+      if (cfg.provider) {
+        const p = getProvider(cfg.provider);
+        const key = p && getSecret(p.keyEnv);
+        console.log(ui.rule('provider check'));
+        if (!key && cfg.provider !== 'custom') {
+          ui.error('No API key saved for ' + cfg.provider, 'run: reo setup --reset');
+        } else {
+          const sp = ui.createSpinner('pinging provider').start();
+          try {
+            const r = await ping(resolveClient());
+            sp.stop();
+            ui.success(`Provider OK · ${r.ms}ms · "${r.sample}"`);
+          } catch (e) {
+            sp.stop();
+            ui.error(e.message, e.hint);
+          }
+        }
+        ui.blank();
+        console.log('  ' + theme.faint('key: ') + theme.text(maskSecret(key)));
+      }
+      ui.blank();
+      return;
+    }
+
+    case 'status': {
+      const { readConfig, getSecret, paths, maskSecret } = require('../src/config');
+      const { getProvider } = require('../src/providers');
+      const cfg = readConfig();
+      const p = cfg.provider ? getProvider(cfg.provider) : null;
+      const key = p ? getSecret(p.keyEnv) : null;
+      ui.blank();
+      console.log(ui.banner({ compact: true }));
+      ui.blank();
+      console.log(ui.table(
+        ['key', 'value'],
+        [
+          ['configured', isConfigured() ? theme.success('yes') : theme.warn('no')],
+          ['provider', cfg.provider || '—'],
+          ['model', cfg.model || '—'],
+          ['api key', key ? maskSecret(key) : '—'],
+          ['base url', cfg.baseUrl || '—'],
+          ['approve mode', cfg.agent.approveMode],
+          ['web port', String(cfg.web.port)],
+          ['home', paths.home],
+        ]
+      ));
+      ui.blank();
+      return;
+    }
+
+    case 'model': {
+      const { readConfig, updateConfig } = require('../src/config');
+      const next = argv._[1];
+      if (!next) {
+        const cfg = readConfig();
+        console.log(theme.muted('model: ') + theme.text(cfg.model || '—'));
+        console.log(theme.muted('provider: ') + theme.text(cfg.provider || '—'));
+        return;
+      }
+      updateConfig({ model: next });
+      ui.success('Model set to ' + theme.text(next));
+      return;
+    }
+
+    case 'update': {
+      const { runShell } = require('../src/tools');
+      ui.info('Updating Reo Code…');
+      const npm = await runShell('npm install -g reo-code@latest', { timeout: 240000 });
+      if (npm.code === 0) {
+        ui.success('Updated via npm.');
+      } else {
+        const git = await runShell('git pull --ff-only', { cwd: __dirname + '/..', timeout: 120000 });
+        git.code === 0 ? ui.success('Updated via git.') : ui.warn('Update failed — see README for manual steps.');
+      }
+      return;
+    }
+
+    case 'ask':
+    case 'run':
+    case 'exec': {
+      const task = argv._.slice(1).join(' ');
+      if (!task) {
+        ui.error('Usage: reo "<task>"');
+        process.exit(1);
+      }
+      return oneShot(task);
+    }
+
+    default: {
+      // `reo "make a todo app"` or bare `reo`
+      if (cmd && argv._.length) return oneShot(argv._.join(' '));
+      if (!isConfigured()) {
+        ui.blank();
+        console.log(ui.banner({ subtitle: 'first run · 60 seconds' }));
+        ui.blank();
+        ui.info('Let\'s connect your API provider. No subscription — a free Groq key works.');
+        ui.blank();
+        const res = await runSetup({ provider: argv.provider, apiKey: argv.key, model: argv.model });
+        if (!res.ok) process.exit(1);
+      }
+      const { startRepl } = require('../src/repl');
+      await startRepl();
+      return;
+    }
+  }
+}
+
+async function oneShot(task) {
+  const { isConfigured, runSetup } = require('../src/setup');
+  if (!isConfigured()) {
+    ui.warn('Run `reo setup` first. Starting it now…');
+    const r = await runSetup({});
+    if (!r.ok) process.exit(1);
+  }
+  const { runAgent } = require('../src/agent');
+  const { readConfig } = require('../src/config');
+  const cfg = readConfig();
+  if (argv.yes) require('../src/config').updateConfig({ agent: { approveMode: 'auto' } });
+
+  const tty = ui.isTTY();
+  const messages = [{ role: 'user', content: task }];
+  let wroteAny = false;
+  const hooks = {
+    onAssistantDelta: (t) => {
+      wroteAny = true;
+      process.stdout.write(t);
+    },
+    onToolStart: ({ name, args }) => {
+      if (tty) process.stderr.write(theme.faint(`\n⚙ ${name} ${JSON.stringify(args).slice(0, 80)}\n`));
+    },
+    onToolEnd: () => {},
+    onFinal: () => {},
+    approve: async (req) => {
+      const ok = await ui.confirm(`\nDangerous command:\n  ${req.detail}\nRun it?`, { defaultValue: false });
+      return ok;
+    },
+    askUser: async ({ question, options }) => {
+      if (options && options.length) {
+        const sel = await ui.select(question, options.map((o) => ({ label: o, value: o })));
+        return sel.value;
+      }
+      return ui.ask(question);
+    },
+    onTunnel: (t) => process.stderr.write(`\n🔗 ${t.url}\n`),
+  };
+
+  try {
+    await runAgent({ messages, cwd: process.cwd(), hooks, maxSteps: cfg.agent.maxSteps });
+    if (!wroteAny) process.stdout.write('\n');
+    process.stdout.write('\n');
+  } catch (e) {
+    process.stderr.write(theme.error('\n✖ ' + e.message + '\n'));
+    if (e.hint) process.stderr.write(theme.muted(e.hint + '\n'));
+    process.exit(1);
+  }
+}
+
+main().catch((e) => {
+  if (process.env.REO_DEBUG) console.error(e);
+  ui.error(e.message || String(e));
+  process.exit(1);
+});
