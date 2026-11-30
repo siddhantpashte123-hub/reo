@@ -19,7 +19,13 @@ const {
   rememberModel,
   lastGoodModel,
 } = require('./config');
-const { resolveClient, ReoError, listRemoteModels, pickWorkingModel } = require('./llm');
+const {
+  resolveClient,
+  ReoError,
+  listRemoteModels,
+  pickWorkingModel,
+  findVerifiedModel,
+} = require('./llm');
 const { processes, bgLogs, stopBg, execute } = require('./tools');
 const { VERSION } = require('./version');
 
@@ -269,9 +275,10 @@ async function handleSlash(input, session) {
         ui.blank();
         return true;
       }
-      updateConfig({ model: arg });
+      const clean = String(arg).replace(/^models\//, '').trim();
+      updateConfig({ model: clean });
       session.client = null;
-      ui.success('Model set to ' + theme.text(arg));
+      ui.success('Model set to ' + theme.text(clean));
       return true;
     }
 
@@ -323,14 +330,17 @@ async function handleSlash(input, session) {
         ui.error(e.message, e.hint);
         return true;
       }
-      const sp = ui.createSpinner('looking for a model that works with your key').start();
-      const pick = await pickWorkingModel(client, { prefer: lastGoodModel(client.providerId) });
+      const sp = ui.createSpinner('testing models that exist on your key').start();
+      const found = await findVerifiedModel(client, { prefer: lastGoodModel(client.providerId), limit: 3 });
       sp.stop();
-      if (!pick.model) {
+      if (!found.model) {
         ui.error('Could not find any working model on this key.');
+        for (const t of found.tried || []) console.log('    ' + theme.faint(t.id + ' → ' + t.error));
+        if (found.available?.length) ui.info('Available ids: ' + found.available.slice(0, 10).join(', '));
         ui.info('Run /models to see raw ids, or /setup to change provider.');
         return true;
       }
+      const pick = found;
       updateConfig({ model: pick.model });
       rememberModel(client.providerId, pick.model);
       session.client = null;
@@ -587,6 +597,13 @@ async function runTurn(session, userText) {
             theme.faint(`(attempt ${n.attempt}/3 · ${n.error?.code || 'rate_limit'})`) +
             '\n'
         );
+        return;
+      }
+      if (n.kind === 'heal-failed') {
+        out().write(`  ${ui.sym.err} ${theme.error(n.message)}\n`);
+        for (const t of (n.tried || []).slice(0, 3)) out().write(`     ${theme.faint(t.id)} ${theme.muted('→ ' + t.error)}\n`);
+        if (n.available?.length) out().write(`     ${theme.faint('available: ' + n.available.slice(0, 8).join(', '))}\n`);
+        out().write(`     ${theme.muted('pick one: ')}${theme.brand('/model <id>')}\n`);
         return;
       }
       if (n.kind === 'heal') out().write(`  ${ui.sym.warn} ${theme.warn(n.message)}\n`);

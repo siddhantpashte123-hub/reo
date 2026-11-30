@@ -5,7 +5,15 @@
  * until the model answers without tools or the step budget runs out.
  */
 
-const { resolveClient, streamChat, ReoError, pickWorkingModel, listRemoteModels } = require('./llm');
+const {
+  resolveClient,
+  streamChat,
+  ReoError,
+  pickWorkingModel,
+  findVerifiedModel,
+  listRemoteModels,
+  normalizeModelId,
+} = require('./llm');
 const { toOpenAITools, execute } = require('./tools');
 const { buildSystemPrompt } = require('./prompt');
 const { readConfig, updateConfig, rememberModel, lastGoodModel } = require('./config');
@@ -165,9 +173,18 @@ async function streamWithHeal(args) {
       message: `Model "${client.model}" is gone — finding one that works…`,
     });
 
-    const pick = await pickWorkingModel(client, { prefer: lastGoodModel(client.providerId) });
-    if (!pick.model) throw err;
-
+    // verify candidates for real — a provider may list ids that also 404
+    const found = await findVerifiedModel(client, { prefer: lastGoodModel(client.providerId), limit: 3 });
+    if (!found.model) {
+      hooks.onNotice?.({
+        kind: 'heal-failed',
+        message: 'Could not find a model that works on this key.',
+        available: found.available,
+        tried: found.tried,
+      });
+      throw err;
+    }
+    const pick = { model: found.model, available: found.available };
     const healed = { ...client, model: pick.model, __healed: true };
     Object.assign(client, { model: pick.model });
     updateConfig({ model: pick.model });

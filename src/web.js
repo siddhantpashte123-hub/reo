@@ -17,7 +17,15 @@ const ui = require('./ui');
 const { theme } = require('./theme');
 const { readConfig, updateConfig, paths, getSecret, setSecret, maskSecret, rememberModel } = require('./config');
 const { PROVIDERS, getProvider, recommendedModel } = require('./providers');
-const { resolveClient, listRemoteModels, pickWorkingModel, ping, ReoError } = require('./llm');
+const {
+  resolveClient,
+  listRemoteModels,
+  pickWorkingModel,
+  findVerifiedModel,
+  normalizeModelId,
+  ping,
+  ReoError,
+} = require('./llm');
 const { runAgent } = require('./agent');
 const { processes, bgLogs, stopBg, execute } = require('./tools');
 const { VERSION } = require('./version');
@@ -346,7 +354,7 @@ async function handleApi(req, res, url) {
     const provider = getProvider(body.provider);
     if (!provider) return json(res, 400, { error: 'unknown provider' });
     const baseUrl = (body.baseUrl || provider.baseUrl || '').replace(/\/$/, '');
-    const model = body.model || recommendedModel(provider.id) || '';
+    let model = normalizeModelId(body.model || recommendedModel(provider.id) || '');
     const apiKey = body.apiKey || getSecret(provider.keyEnv) || '';
     if (!model) return json(res, 400, { error: 'model required' });
     if (provider.id !== 'custom' && !apiKey) return json(res, 400, { error: 'api key required' });
@@ -359,7 +367,8 @@ async function handleApi(req, res, url) {
     } catch (e) {
       // model retired? pick one that exists, verify that instead of failing
       if (e.status === 404) {
-        const pick = await pickWorkingModel(client, { prefer: model });
+        const found = await findVerifiedModel(client, { prefer: model, limit: 3 });
+        const pick = { model: found.model, available: found.available };
         if (pick.model) {
           const retry = await ping({ ...client, model: pick.model }).catch(() => null);
           if (retry) {

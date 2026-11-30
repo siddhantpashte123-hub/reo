@@ -172,3 +172,61 @@ test('gemini is a first-class free provider', () => {
   assert.strictEqual(PROVIDERS.gemini.keyEnv, 'GEMINI_API_KEY');
   assert.ok(PROVIDERS.gemini.models.some((m) => m.recommended));
 });
+
+test('gemini "models/…" ids are normalised and non-chat ids dropped', () => {
+  const { toChatModels } = require('../src/models');
+  const out = toChatModels([
+    'models/gemini-flash-latest',
+    'models/gemini-2.5-flash-image',
+    'models/text-embedding-004',
+    'models/gemini-flash-latest',
+    'models/gemini-2.5-pro',
+  ]);
+  assert.deepStrictEqual(out, ['gemini-flash-latest', 'gemini-2.5-pro']);
+});
+
+test('/models output is already bare ids (as the picker expects)', async () => {
+  const s = await mockServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'models/gemini-flash-latest' }, { id: 'models/gemini-2.5-flash-preview-tts' }] }));
+    });
+  });
+  const { listRemoteModels } = require('../src/llm');
+  const ids = await listRemoteModels({ ...client, baseUrl: `http://127.0.0.1:${s.address().port}/v1` });
+  s.close();
+  assert.deepStrictEqual(ids, ['gemini-flash-latest']);
+});
+
+test('findVerifiedModel skips ids that 404 in chat and returns a working one', async () => {
+  let calls = [];
+  const s = await mockServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      if (req.url.endsWith('/models')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(
+          JSON.stringify({ data: [{ id: 'models/gemini-2.5-flash' }, { id: 'models/gemini-2.5-flash-image' }, { id: 'models/gemini-flash-latest' }] })
+        );
+      }
+      const payload = JSON.parse(body || '{}');
+      calls.push(payload.model);
+      if (payload.model !== 'gemini-flash-latest') {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: { message: 'This model is no longer available to new users' } }));
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }));
+    });
+  });
+  const { findVerifiedModel } = require('../src/llm');
+  const found = await findVerifiedModel(
+    { ...client, baseUrl: `http://127.0.0.1:${s.address().port}/v1`, model: 'gemini-2.5-flash', provider: { id: 'gemini', label: 'Gemini', models: [] } },
+    { prefer: 'gemini-2.5-flash', limit: 3 }
+  );
+  s.close();
+  assert.strictEqual(found.model, 'gemini-flash-latest');
+  assert.ok(!calls.includes('gemini-2.5-flash-image'), 'should not waste a call on image models');
+});

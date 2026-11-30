@@ -19,7 +19,15 @@ const {
   maskSecret,
   rememberModel,
 } = require('./config');
-const { resolveClient, ping, listRemoteModels, pickWorkingModel, ReoError } = require('./llm');
+const {
+  resolveClient,
+  ping,
+  listRemoteModels,
+  pickWorkingModel,
+  findVerifiedModel,
+  normalizeModelId,
+  ReoError,
+} = require('./llm');
 const { runShell } = require('./tools');
 
 function providerOptions() {
@@ -179,7 +187,7 @@ async function runSetup(opts = {}) {
     const options = [];
 
     for (const m of curated) {
-      const exists = live.has(m.id.toLowerCase());
+      const exists = live.has(normalizeModelId(m.id).toLowerCase());
       options.push({
         label: m.label + (remote.length && !exists ? theme.faint('  (not on your key)') : ''),
         description: m.id,
@@ -187,7 +195,7 @@ async function runSetup(opts = {}) {
       });
     }
     if (remote.length) {
-      const extra = remote.filter((id) => !curated.some((m) => m.id.toLowerCase() === id.toLowerCase()));
+      const extra = remote.filter((id) => !curated.some((m) => normalizeModelId(m.id).toLowerCase() === id.toLowerCase()));
       for (const id of extra.slice(0, 10)) options.push({ label: id, description: 'live', value: id });
       if (extra.length > 10) options.push({ label: `More… (search all ${remote.length})`, value: '__more__' });
     }
@@ -209,7 +217,8 @@ async function runSetup(opts = {}) {
       model = sel.value;
     }
   }
-  if (!model) model = recommendedModel(providerId) || remote[0];
+  if (model) model = normalizeModelId(model);
+  if (!model) model = recommendedModel(providerId) || (remote[0] && normalizeModelId(remote[0]));
   if (!model) {
     ui.error('No model selected.');
     return { ok: false };
@@ -231,13 +240,14 @@ async function runSetup(opts = {}) {
     if (err && err.detail) console.log('    ' + theme.faint('provider said: ' + String(err.detail).slice(0, 200)));
     if (err.hint) for (const h of String(err.hint).split('\n')) console.log('    ' + theme.muted(h));
 
-    // self-heal: try to find a model that actually exists on this key
+    // self-heal: verify candidates for real, so we never save a doomed id
     if (err && err.status === 404 && interactive) {
       const wants = await ui.confirm('Try to find a model that works for your key?', { defaultValue: true });
       if (wants) {
-        const sp2 = ui.createSpinner('asking the provider for available models').start();
-        const pick = await pickWorkingModel(verifyClient, { prefer: model });
+        const sp2 = ui.createSpinner('testing models that exist on your key').start();
+        const found = await findVerifiedModel(verifyClient, { prefer: model, limit: 3 });
         sp2.stop();
+        const pick = found.model ? { model: found.model, available: found.available } : { model: null, available: found.available, tried: found.tried };
         if (pick.model) {
           model = pick.model;
           verifyClient.model = model;
@@ -263,12 +273,18 @@ async function runSetup(opts = {}) {
             return { ok: true, provider: providerId, model, baseUrl, healed: true };
           } catch (e2) {
             ui.error('Still failing: ' + e2.message);
+            if (pick.tried?.length) {
+              for (const t of pick.tried) ui.info(`${t.id} → ${t.error}`);
+            }
             if (pick.available?.length) {
               ui.info('Models your key can use: ' + pick.available.slice(0, 12).join(', '));
             }
+            ui.info('Pick one manually: reo model <id>');
           }
         } else {
-          ui.warn('The provider did not list any usable models — check the API key.');
+          ui.warn('None of the listed models answered — check the API key or network.');
+          if (pick.tried?.length) for (const t of pick.tried) ui.info(`${t.id} → ${t.error}`);
+          if (pick.available?.length) ui.info('Available ids: ' + pick.available.slice(0, 10).join(', '));
         }
       }
     }

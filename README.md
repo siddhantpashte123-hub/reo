@@ -307,3 +307,24 @@ reo model openai/gpt-oss-20b      # kam tokens = kam throttling
 
 Groq pe hi kaam karna ho: card add karo (limits ~10x), ya
 `~/.reo/config.json` me `maxTokens` kam karo (4096 → 2048).
+
+
+---
+
+## 13. Gemini specifics (jisse log pareshan the)
+
+| Symptom | Reason | Ab Reo kya karta hai |
+|---|---|---|
+| `This model models/gemini-2.5-flash is no longer available to new users` | Gemini `/models` **`models/` prefix** ke saath ids deta hai, aur chat payload me wahi prefix reject hota hai | ids ko normalize karta hai (`models/x` → `x`) dono jagah |
+| `gemini-2.5-flash` 404 | pinned purane ids naye projects ke liye band | default ab **`gemini-flash-latest`** (alias jo retire nahi hota) |
+| Auto-heal bhi 404 deta tha | provider ne jo id di, wahi chat me fail | heal ab **har candidate ko chat call se verify** karta hai, image/tts/embedding ids skip karta hai |
+| Key warning | naye Gemini keys `AQ.Ab8RN6…` jaise hote hain (purane `AIza…`) | prefix check Gemini ke liye hata diya |
+| Masked prompt ki line har character pe repeat | redraw prompt ko dobara print kar raha tha | single-line redraw (fixed) |
+
+Manual fix agar kabhi phas jao:
+
+```bash
+reo models                 # bare ids (models/ prefix hata ke)
+reo model gemini-flash-latest
+reo heal                   # verify karke set karta hai
+```
