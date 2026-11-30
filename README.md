@@ -203,3 +203,40 @@ install.sh       one-line VPS installer
 ---
 
 MIT © Reo Code · banaya gaya ek VPS, ek key, aur zero subscription ke liye.
+
+---
+
+## 10. Troubleshooting install
+
+### `curl: Failed writing body` right after "Node.js 18+ not found"
+Purana installer `curl … | bash -` se NodeSource script chalata tha; pipe ke andar pipe
+hone se script aadhi kat jaati thi. **Ab fix ho chuka hai** (installer apna stdin alag
+kar leta hai aur har downloaded helper ko file me save karke chalata hai). Phir bhi
+purana version cache me ho to:
+
+```bash
+curl -fsSL -o /tmp/reo.sh https://raw.githubusercontent.com/siddhantpashte123-hub/reo/main/install.sh && bash /tmp/reo.sh
+```
+
+### Node install hi nahi ho raha (network/proxy)
+```bash
+# Node 20 manually, phir installer dobara
+curl -fsSL https://nodejs.org/dist/v20.18.1/node-v20.18.1-linux-x64.tar.xz -o /tmp/node.tar.xz
+sudo tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1
+node -v   # v20.18.1
+```
+
+### Non-root user
+Installer `sudo` use karta hai; password prompt ke liye terminal chahiye. Bina sudo:
+```bash
+REO_INSTALL_DIR=$HOME/.reo-app REO_BIN_DIR=$HOME/.local/bin \
+  bash <(curl -fsSL https://raw.githubusercontent.com/siddhantpashte123-hub/reo/main/install.sh)
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+### Azure/AWS/GCP VM pe outbound block
+Ports **443 + 80** outbound open hone chahiye (raw.githubusercontent.com,
+deb.nodesource.com, nodejs.org, api.groq.com). Corporate proxy ho to:
+```bash
+export https_proxy=http://proxy:3128 http_proxy=http://proxy:3128
+```
