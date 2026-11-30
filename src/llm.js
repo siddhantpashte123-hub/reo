@@ -167,7 +167,7 @@ const envMs = (k, d) => {
 const TIMEOUTS = {
   models: envMs('REO_TIMEOUT_MODELS', 15000), // /models listing
   ping: envMs('REO_TIMEOUT_PING', 20000), // verify-connection health check
-  request: envMs('REO_TIMEOUT_REQUEST', 30000), // time to first byte of a streamed reply
+  request: envMs('REO_TIMEOUT_REQUEST', 30000), // time to first byte of a reply
   idle: envMs('REO_TIMEOUT_IDLE', 40000), // silence tolerated between SSE events
   total: envMs('REO_TIMEOUT_TOTAL', 600000), // hard cap on one streamed turn
 };
@@ -181,30 +181,15 @@ class TimeoutError extends Error {
   }
 }
 
-function withTimeout(ms, run, label = 'the provider') {
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(new TimeoutError(`${label} did not answer within ${Math.round(ms / 1000)}s`, { ms })), ms);
-  if (timer.unref) timer.unref();
-  let inner;
-  try {
-    inner = run(ctl.signal);
-  } catch (e) {
-    clearTimeout(timer);
-    throw e;
-  }
-  return Promise.resolve(inner).finally(() => clearTimeout(timer));
-}
-
 /**
- * Streams that go quiet are the classic "it is stuck testing…" hang: the
- * socket is open, so fetch's timeout never fires. Wrap the body reader and
- * abort it when no bytes arrive for `ms`.
+ * A stream that goes quiet is the classic "it is stuck" hang: the socket is
+ * open, so fetch's timeout never fires. Wrap the reader and abort on silence.
  */
 function withIdleWatchdog(response, ms = TIMEOUTS.idle) {
   if (!response.body) return response;
   const reader = response.body.getReader();
   let stall = null;
-  const wrapped = {
+  return {
     getReader() {
       return {
         async read() {
@@ -213,7 +198,7 @@ function withIdleWatchdog(response, ms = TIMEOUTS.idle) {
           const idle = new Promise((_, reject) => {
             timer = setTimeout(() => {
               // cancel() would resolve the pending read with {done:true} and hide
-              // the stall, so close the socket *after* we have thrown.
+              // the stall, so close the socket *after* we have thrown
               reject(new TimeoutError(`stream went quiet for ${Math.round(ms / 1000)}s`, { ms }));
             }, ms);
             if (timer.unref) timer.unref();
@@ -231,22 +216,17 @@ function withIdleWatchdog(response, ms = TIMEOUTS.idle) {
           }
           return chunk;
         },
-        cancel(reason) {
-          return reader.cancel(reason);
-        },
-        releaseLock() {
-          return reader.releaseLock?.();
-        },
+        cancel: (reason) => reader.cancel(reason),
+        releaseLock: () => reader.releaseLock?.(),
       };
     },
     get abandoned() {
       return !!stall;
     },
   };
-  return wrapped;
 }
 
-/** fetch + optional caller signal + timeout; abort reason is preserved. */
+/** fetch + caller signal + timeout, keeping the abort reason. */
 function fetchTimed(url, opts = {}, ms = TIMEOUTS.request) {
   const ctl = new AbortController();
   const onAbort = () => ctl.abort(opts.signal?.reason);
@@ -262,12 +242,21 @@ function fetchTimed(url, opts = {}, ms = TIMEOUTS.request) {
   });
 }
 
+/** Nothing should hang forever. These bound every outbound provider call. */
+
 /** How long to wait before retrying: provider's retry-after, else backoff+jitter. */
+/** Ceiling for a rate-limit wait: long enough to help, short enough to stay usable. */
+const MAX_RATE_WAIT = 15;
+
 function pickWait(err, attempt) {
   const asked = Number(err && err.retryAfter);
   const jitter = Math.random() * 1.5;
-  if (Number.isFinite(asked) && asked > 0) return Math.min(asked + 1, MAX_AUTO_WAIT);
-  return Math.min(2 ** attempt + jitter, 20);
+  if (Number.isFinite(asked) && asked > 0) {
+    // honour the provider, but don't freeze the turn for a whole minute
+    return Math.min(asked + 1, MAX_RATE_WAIT);
+  }
+  // 3s, 6s, 12s — plus jitter so parallel retries don't sync up
+  return Math.min(2 ** attempt + jitter, MAX_RATE_WAIT);
 }
 
 /** Very small SSE line reader over a fetch Response body stream. */
@@ -318,6 +307,7 @@ async function streamChat({
   onToolCallDelta,
   onRetry,
   maxRetries = 3,
+  maxRateRetries = 3, // callers with a fallback key pass 0 and switch instead
 }) {
   const body = {
     model: client.model,
@@ -352,7 +342,9 @@ async function streamChat({
           providerLabel: client.provider.label,
           retryAfter: res.headers.get('retry-after') || res.headers.get('x-ratelimit-reset-requests'),
         });
-        if (err.retryable && attempt < maxRetries) {
+        const isQuota = err.code === 'rate_limit';
+        const budget = isQuota ? maxRateRetries : maxRetries;
+        if (err.retryable && attempt < budget) {
           attempt++;
           const waitSec = pickWait(err, attempt);
           if (waitSec > MAX_AUTO_WAIT) throw err; // too long to sit silently
@@ -493,6 +485,17 @@ function timeoutError(err, label, ms) {
   });
 }
 
+function timeoutError(err, label, ms) {
+  return new ReoError(`${label} did not respond within ${Math.round(ms / 1000)}s.`, {
+    hint:
+      'Either the network path to the provider is blocked, or it is overloaded.\n' +
+      'Try again in a minute, or switch with `/model` (e.g. gemini-flash-lite-latest).',
+    code: 'timeout',
+    retryable: true,
+    detail: err?.message,
+  });
+}
+
 async function ping(client) {
   const started = Date.now();
   let out;
@@ -520,18 +523,45 @@ async function ping(client) {
   return { ok: true, ms: Date.now() - started, sample: out.trim().slice(0, 40) };
 }
 
-/** Try the provider's /models endpoint; fall back to the built-in list. */
-async function listRemoteModels(client) {
+/**
+ * Ask the provider for its model list, keeping the *reason* when it fails so
+ * `reo connect` can tell "wrong key" from "network blocked".
+ */
+async function probeModels(client) {
   try {
     const res = await fetchTimed(`${client.baseUrl}/models`, { headers: buildHeaders(client) }, TIMEOUTS.models);
-    if (!res.ok) throw new Error(String(res.status));
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      const err = explainHttpError(res.status, text, {
+        model: client.model,
+        providerLabel: client.provider?.label || 'provider',
+      });
+      return {
+        ok: false,
+        models: [],
+        error: { status: res.status, code: err.code || (res.status === 401 || res.status === 403 ? 'invalid_key' : null), message: err.message, detail: err.detail },
+      };
+    }
     const json = await res.json();
     const arr = Array.isArray(json.data) ? json.data : Array.isArray(json.models) ? json.models : [];
-    const ids = arr.map((m) => (typeof m === 'string' ? m : m.id)).filter(Boolean);
-    return toChatModels(ids);
-  } catch {
-    return [];
+    // OpenAI-compat -> {data:[{id}]}; native Gemini -> {models:[{name}]}
+    const ids = arr.map((m) => (typeof m === 'string' ? m : m.id || m.name)).filter(Boolean);
+    const models = toChatModels(ids);
+    if (!models.length) return { ok: false, models: [], error: { code: 'empty', message: 'the key listed no usable chat models' } };
+    return { ok: true, models };
+  } catch (err) {
+    if (err?.code === 'timeout') {
+      return { ok: false, models: [], error: { code: 'timeout', message: `no answer within ${Math.round(TIMEOUTS.models / 1000)}s` } };
+    }
+    const cause = err?.cause?.code || err?.code || err?.message || 'unknown';
+    return { ok: false, models: [], error: { code: 'network', message: `cannot reach ${client.baseUrl} (${cause})` } };
   }
+}
+
+/** Try the provider's /models endpoint; [] when it fails. */
+async function listRemoteModels(client) {
+  const r = await probeModels(client);
+  return r.ok ? r.models : [];
 }
 
 /**
@@ -598,6 +628,11 @@ async function findVerifiedModel(client, { prefer, limit = 3 } = {}) {
 
 module.exports = {
   MAX_AUTO_WAIT,
+  MAX_RATE_WAIT,
+  TIMEOUTS,
+  TimeoutError,
+  withIdleWatchdog,
+  fetchTimed,
   TIMEOUTS,
   TimeoutError,
   withIdleWatchdog,
@@ -611,6 +646,7 @@ module.exports = {
   chatOnce,
   ping,
   listRemoteModels,
+  probeModels,
   pickWorkingModel,
   providerMessage,
   ReoError,

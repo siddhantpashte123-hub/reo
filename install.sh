@@ -319,10 +319,11 @@ elif [ -r /dev/tty ] && [ -w /dev/tty ]; then
   step "Launching setup"
   say "  ${GREY}Pick a provider, paste your key. Nothing is charged by Reo.${R}"
   say ""
-  $REO_CLI setup < /dev/tty || warn "Setup cancelled — run 'reo setup' any time."
+  $REO_CLI setup < /dev/tty || warn "Setup cancelled — run 'reo connect' any time."
 else
   warn "No terminal available — run setup yourself:"
-  say "    ${PEACH}reo setup${R}"
+  say "    ${PEACH}reo${R}                      ${DIM}start the agent${R}"
+  say "    ${PEACH}reo connect${R}              ${DIM}swap the key later — one paste${R}"
 fi
 
 say ""

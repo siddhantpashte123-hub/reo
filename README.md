@@ -42,7 +42,8 @@ Kuch bhi tumhari taraf se charge nahi hota — key tumhari, provider tumhara.
 ```bash
 git clone https://github.com/siddhantpashte123-hub/reo.git
 cd reo && npm link            # `reo` command
-reo setup                     # wizard
+reo connect                   # ⚡ fastest: sirf key paste karo, baaki sab khud
+reo setup                     # wizard (provider khud choose karna ho to)
 ```
 
 ---
@@ -360,3 +361,54 @@ curl -sS -m 10 -o /dev/null -w "%{http_code}\n" \
   https://generativelanguage.googleapis.com/v1beta/openai/models \
   -H "Authorization: Bearer $GEMINI_API_KEY"
 ```
+
+
+---
+
+## 15. `reo connect` — key paste, baaki sab automatic
+
+```bash
+reo connect              # sirf key maangta hai (masked, ek line)
+reo connect AQ.Ab8RN6…   # ya seedha command line me
+```
+
+Andar kya hota hai:
+
+1. **Provider key ki shakal se pata karta hai** — `AQ.`/`AIza` → Gemini, `gsk_` → Groq,
+   `sk-or-` → OpenRouter, `sk-` → OpenAI
+2. Shakal unknown ho to **har provider pe try** karta hai (jiska `/models` key accept kare)
+3. Model **real chat call se verify** hota hai — retired id save hi nahi hota
+4. Key + config save → `✔ Connected · model ✓ verified`
+
+```
+│ Connected  ·  zero questions, ready to build
+│ provider   Google Gemini  (detected from key)
+│ model      gemini-flash-latest ✓ verified
+│ models     3 on your key · answered in 31ms
+```
+
+### Quota khatam? Provider apne aap badal jata hai
+
+Agar Groq/Gemini/OpenRouter ka doosra key bhi saved hai:
+
+```
+↻ Out of quota on Google Gemini — switching to Groq (openai/gpt-oss-120b)
+```
+
+Wahi turn continue — 3×15s countdown nahi. (Sirf ek baar per run, clean step par,
+aur naya model pehle verify hota hai.)
+
+### `verify connection` pe atkna band
+
+| Cheez | Timeout | Override |
+|---|---|---|
+| `/models` listing | 15s | `REO_TIMEOUT_MODELS` |
+| verify / ping | 20s | `REO_TIMEOUT_PING` |
+| reply ka pehla byte | 30s | `REO_TIMEOUT_REQUEST` |
+| stream ke beech silence | 40s | `REO_TIMEOUT_IDLE` |
+| `http_request` tool | 20s | `REO_TIMEOUT_HTTP` |
+
+- **503 / 5xx** → setup 2 baar khud retry karta hai, phir hi error
+- **timeout** → ek retry, phir `did not respond within 20s` + "Nothing was saved"
+- **stream beech me ruk gaya** → `Reply stalled — no data for 40s` (aadha jawab dobara nahi bhejta)
+- rate-limit line ab hamesha round: `▲ Rate limited — retrying in 6s (attempt 1/3)`

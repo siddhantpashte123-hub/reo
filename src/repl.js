@@ -594,11 +594,24 @@ async function runTurn(session, userText) {
       if (n.kind === 'rate-limit') {
         const code = n.error?.code || 'rate_limit';
         const why = code === 'timeout' ? 'No answer yet' : code === 'rate_limit' ? 'Rate limited' : 'Provider busy';
+        // always whole seconds — "waiting 2.240675365758407s" reads like a bug
+        const secs = Math.max(1, Math.ceil(n.waitSec || 0));
         out().write(
-          `  ${theme.warn('▲')} ${theme.warn(`${why} — retrying in ${n.waitSec}s`)} ` +
+          `  ${theme.warn('▲')} ${theme.warn(`${why} — retrying in ${secs}s`)} ` +
             theme.faint(`(attempt ${n.attempt}/3 · ${code})`) +
             '\n'
         );
+        return;
+      }
+      if (n.kind === 'fallback') {
+        out().write(
+          `  ${theme.warn('↻')} ${theme.warn(n.message)}\n` +
+            `  ${theme.faint('a saved key on another provider took over — the task keeps going')}\n`
+        );
+        return;
+      }
+      if (n.kind === 'fallback-none') {
+        out().write(`  ${theme.faint('no other saved key — add one: ')}${theme.brand('reo connect')}\n`);
         return;
       }
       if (n.kind === 'heal-failed') {

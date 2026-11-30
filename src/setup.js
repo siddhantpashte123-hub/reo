@@ -293,9 +293,11 @@ async function runSetup(opts = {}) {
             if (pick.tried?.length) {
               for (const t of pick.tried) ui.info(`${t.id} → ${t.error}`);
             }
+            if (pick.tried?.length) for (const t of pick.tried) ui.info(`${t.id} → ${t.error}`);
             if (pick.available?.length) {
               ui.info('Models your key can use: ' + pick.available.slice(0, 12).join(', '));
             }
+            ui.info('Pick one manually: reo model <id>');
             ui.info('Pick one manually: reo model <id>');
           }
         } else {
