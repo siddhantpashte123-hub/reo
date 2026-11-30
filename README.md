@@ -15,6 +15,24 @@ machine tumhare haath mein: files, shell, servers, aur public links.
 
 ---
 
+## 0. All-in-one (ek hi command) ⚡
+
+```bash
+curl -fsSL -o /tmp/reo-one.sh https://raw.githubusercontent.com/siddhantpashte123-hub/reo/main/one.sh \
+  && bash /tmp/reo-one.sh AQ.tumhari_key
+```
+
+Karta hai: key se provider pehchanta → IPv4-first set → reo install (agar nahi hai) →
+model verify karke connect → agent chalu.
+
+Task bhi saath:
+
+```bash
+bash /tmp/reo-one.sh AQ.tumhari_key "tic tac toe game banao aur port 1212 pe host karo"
+```
+
+---
+
 ## 1. Install (ek command)
 
 VPS pe SSH karo, phir:

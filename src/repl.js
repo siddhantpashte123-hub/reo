@@ -610,6 +610,10 @@ async function runTurn(session, userText) {
         );
         return;
       }
+      if (n.kind === 'fallback-retry') {
+        out().write(`  ${theme.warn('↻')} ${theme.warn(n.message)}\n`);
+        return;
+      }
       if (n.kind === 'fallback-none') {
         out().write(`  ${theme.faint('no other saved key — add one: ')}${theme.brand('reo connect')}\n`);
         return;
