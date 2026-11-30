@@ -12,7 +12,7 @@
  */
 
 const { PROVIDERS, ORDER, getProvider, recommendedModel } = require('./providers');
-const { updateConfig, setSecret, rememberModel, lastGoodModel } = require('./config');
+const { updateConfig, setSecret, rememberModel, lastGoodModel, readConfig, writeConfig, DEFAULT_CONFIG, deepMerge } = require('./config');
 const { probeModels, findVerifiedModel, normalizeModelId } = require('./llm');
 
 /** Key-shape → provider. Order matters: sk-or- before sk-. */
@@ -136,7 +136,25 @@ async function connect(opts = {}) {
   const model = found.model || prefer;
 
   setSecret(chosen.provider.keyEnv, apiKey);
-  updateConfig({ provider: chosen.providerId, model, baseUrl: chosen.baseUrl });
+
+  // A reconnect must not leave bits of the previous provider behind (the usual
+  // symptom: provider=openrouter with a gemini model + no OpenRouter key ⇒ 401).
+  const before = readConfig();
+  const providerChanged = !!before.provider && before.provider !== chosen.providerId;
+  if (providerChanged || opts.hard) {
+    // write a clean config, keeping only user preferences/identity
+    const fresh = deepMerge(JSON.parse(JSON.stringify(DEFAULT_CONFIG)), {
+      name: before.name,
+      agent: before.agent,
+      web: before.web,
+    });
+    fresh.provider = chosen.providerId;
+    fresh.model = model;
+    fresh.baseUrl = chosen.baseUrl;
+    writeConfig(fresh);
+  } else {
+    updateConfig({ provider: chosen.providerId, model, baseUrl: chosen.baseUrl });
+  }
   rememberModel(chosen.providerId, model);
 
   return {
@@ -151,6 +169,7 @@ async function connect(opts = {}) {
     ms: chosen.ms,
     models: chosen.models.length,
     detected: chosen.detected,
+    providerChanged,
     tried,
   };
 }

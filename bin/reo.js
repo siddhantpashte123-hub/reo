@@ -404,6 +404,21 @@ async function main() {
     default: {
       // `reo "make a todo app"` or bare `reo`
       if (cmd && argv._.length) return oneShot(argv._.join(' '));
+      // Half-set-up state: config names a provider whose key is gone. Don't
+      // silently re-run the wizard (it needs flags when there's no tty) — say
+      // exactly what's wrong, because the provider would just answer 401.
+      const cfgPre = require('../src/config').readConfig();
+      if (cfgPre.provider && cfgPre.model && !isConfigured()) {
+        ui.blank();
+        ui.error(
+          `Config points at ${cfgPre.provider}, but no API key is saved for it.`,
+          'That is why the provider answers HTTP 401 (missing authentication header).'
+        );
+        ui.blank();
+        console.log('  ' + theme.muted('Fix in one step: ') + theme.bold(theme.brand('reo connect')) + theme.muted('   ·   paste a key, provider + model re-sync automatically'));
+        ui.blank();
+        process.exit(1);
+      }
       if (!isConfigured()) {
         ui.blank();
         console.log(ui.banner({ subtitle: 'first run · 60 seconds' }));

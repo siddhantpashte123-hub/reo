@@ -4,7 +4,7 @@
  * Supports streaming with tool calls, retries, and clear error messages.
  */
 
-const { getProvider } = require('./providers');
+const { getProvider, ORDER, recommendedModel } = require('./providers');
 const { readConfig, getSecret } = require('./config');
 const { VERSION } = require('./version');
 const { normalizeModelId, toChatModels, isChatModel } = require('./models');
@@ -20,6 +20,19 @@ class ReoError extends Error {
     this.detail = detail; // provider's own words
     this.retryAfter = retryAfter ?? null; // seconds the provider asked us to wait
   }
+}
+
+/** Best-effort: which provider does this model id belong to? null = unknown. */
+function modelProvider(model) {
+  const id = normalizeModelId(model).toLowerCase();
+  if (!id) return null;
+  if (/^gemini[-.]|^gemma-\d|^models\//.test(id)) return 'gemini';
+  // groq's own ids are namespaced too (openai/gpt-oss-120b) — check first
+  if (/^(openai\/gpt-oss|llama-3\.[0-9])/.test(id) || id === 'gemma2-9b-it') return 'groq';
+  if (/^(qwen|deepseek|meta-llama|google\/gemma|anthropic\/|mistralai\/|openai\/gpt-4)/.test(id) && id.includes('/')) return 'openrouter';
+  if (/^gpt-oss/.test(id)) return 'groq';
+  if (/^(gpt-[0-9]|o[0-9](-|$))/.test(id)) return 'openai';
+  return null;
 }
 
 function resolveClient(overrides = {}) {
@@ -39,8 +52,13 @@ function resolveClient(overrides = {}) {
   const model = normalizeModelId(overrides.model || cfg.model || '');
 
   if (!apiKey && providerId !== 'custom') {
-    throw new ReoError(`Missing API key for ${provider.label}.`, {
-      hint: `Run \`reo setup\` again, or export ${provider.keyEnv}="..."`,
+    const others = ORDER.filter((id) => id !== providerId && getProvider(id)?.keyEnv && getSecret(getProvider(id).keyEnv));
+    throw new ReoError(`No API key saved for ${provider.label} (${provider.keyEnv}).`, {
+      hint:
+        `Your config points at ${provider.label}, but its key is missing — providers answer that with HTTP 401.\n` +
+        `Fastest fix: reo connect  (paste a key, everything re-syncs)` +
+        (others.length ? `\nOr switch to a provider you do have: reo connect --provider ${others[0]}` : ''),
+      code: 'no_key',
     });
   }
   if (!model) {
@@ -48,6 +66,18 @@ function resolveClient(overrides = {}) {
   }
   if (!baseUrl) {
     throw new ReoError('No base URL for this provider.', { hint: 'Run `reo setup` and set a base URL.' });
+  }
+
+  // "provider openrouter + model gemini-flash-latest" is never right: it sends
+  // a Google model id to OpenRouter with whatever key is around.
+  const home = modelProvider(model);
+  if (home && home !== providerId && providerId !== 'custom' && !overrides.model) {
+    throw new ReoError(`Model "${model}" belongs to ${getProvider(home).label}, but your provider is ${provider.label}.`, {
+      hint:
+        `Fix it with one command: reo connect   (or reo model <id from \`reo models\`>)\n` +
+        `A ${provider.label} model would look like: ${recommendedModel(providerId) || 'one from `reo models`'}`,
+      code: 'provider_mismatch',
+    });
   }
 
   return {
@@ -649,6 +679,7 @@ module.exports = {
   withIdleWatchdog,
   fetchTimed,
   normalizeModelId,
+  modelProvider,
   rankModelCandidates,
   findVerifiedModel,
   pickWait,

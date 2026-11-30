@@ -569,6 +569,16 @@ async function runTurn(session, userText) {
     await runSetup({});
     return;
   }
+  // config says provider X but X has no key saved (the classic half-set-up
+  // state that surfaces as a raw HTTP 401 from the provider)
+  const { isConfigured } = require('./setup');
+  if (!isConfigured()) {
+    ui.blank();
+    ui.error(`Config points at ${cfg.provider}, but no API key is saved for it.`, 'Providers answer that with HTTP 401.');
+    console.log('    ' + theme.muted('Fix in one step: ') + theme.brand('reo connect') + theme.muted('   (paste any key)'));
+    ui.blank();
+    return;
+  }
 
   session.messages.push({ role: 'user', content: userText });
   session.busy = true;
