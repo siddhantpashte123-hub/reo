@@ -28,11 +28,28 @@ const state = {
 /* ───────────────────────── api ───────────────────────── */
 
 async function api(path, opts = {}) {
-  const res = await fetch('/api' + path, {
-    headers: { 'Content-Type': 'application/json' },
-    ...opts,
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
-  });
+  // a wedged backend must surface as an error, not a spinner that never stops
+  const timeoutMs = opts.timeoutMs || 120000;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  let res;
+  try {
+    res = await fetch('/api' + path, {
+      headers: { 'Content-Type': 'application/json' },
+      ...opts,
+      signal: opts.signal || ctl.signal,
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    });
+  } catch (e) {
+    if (e.name === 'AbortError') {
+      throw Object.assign(new Error(`Server did not answer within ${Math.round(timeoutMs / 1000)}s.`), {
+        hint: 'Check `reo doctor` in the terminal, or reload the page.',
+      });
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
   if (res.status === 401) {
     showUnlock();
     throw Object.assign(new Error('unauthorized'), { needsToken: true });

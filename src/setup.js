@@ -231,7 +231,22 @@ async function runSetup(opts = {}) {
   const sp = ui.createSpinner(`testing ${provider.label} with ${model}`).start();
   let verdict;
   try {
-    verdict = await ping(verifyClient);
+    // 5xx / timeouts are usually a blip on a busy provider: retry before alarming.
+    let attempts = 0;
+    for (;;) {
+      try {
+        verdict = await ping(verifyClient);
+        break;
+      } catch (e) {
+        const transient = e.retryable || e.code === 'timeout' || (e.status >= 500 && e.status < 600);
+        // a timeout already cost us 20s of silence — retry once; 5xx retries twice
+        const budget = e.code === 'timeout' ? 1 : 2;
+        if (!transient || attempts >= budget) throw e;
+        attempts++;
+        sp.update(`testing ${provider.label} with ${model} — ${e.code === 'timeout' ? 'no answer' : 'provider busy'}, retry ${attempts}/${budget}`);
+        await new Promise((r) => setTimeout(r, 2000 * attempts));
+      }
+    }
     sp.stop();
     ui.success(`Connected in ${verdict.ms}ms` + (verdict.sample ? theme.faint(` · "${verdict.sample}"`) : ''));
   } catch (err) {
@@ -240,9 +255,11 @@ async function runSetup(opts = {}) {
     if (err && err.detail) console.log('    ' + theme.faint('provider said: ' + String(err.detail).slice(0, 200)));
     if (err.hint) for (const h of String(err.hint).split('\n')) console.log('    ' + theme.muted(h));
 
-    // self-heal: verify candidates for real, so we never save a doomed id
-    if (err && err.status === 404 && interactive) {
-      const wants = await ui.confirm('Try to find a model that works for your key?', { defaultValue: true });
+    // self-heal: verify candidates for real, so we never save a doomed id.
+    // Also worth a shot for timeouts/5xx — a lighter model often gets through.
+    const maybeTransient = err && (err.status === 404 || err.code === 'timeout' || (err.status >= 500 && err.status < 600));
+    if (maybeTransient && interactive) {
+      const wants = await ui.confirm('Try other models that work on your key?', { defaultValue: true });
       if (wants) {
         const sp2 = ui.createSpinner('testing models that exist on your key').start();
         const found = await findVerifiedModel(verifyClient, { prefer: model, limit: 3 });
@@ -289,8 +306,13 @@ async function runSetup(opts = {}) {
       }
     }
 
+    if (err.code === 'timeout') {
+      ui.info('Nothing was saved. If this keeps happening, try a lighter model: reo setup → gemini-flash-lite-latest');
+    } else if (err.status >= 500) {
+      ui.info('Nothing was saved. Google intermittent 5xx deti hai — 1 minute baad `reo setup` dobara chalाओ.');
+    }
     const saveAnyway = interactive
-      ? await ui.confirm('Save these settings anyway? (chat will keep failing)', { defaultValue: false })
+      ? await ui.confirm('Save anyway? (reo will retry at chat time, but it will likely fail)', { defaultValue: false })
       : false;
     if (!saveAnyway) return { ok: false };
     verdict = { ok: false };
