@@ -311,7 +311,7 @@ async function runSetup(opts = {}) {
     if (err.code === 'timeout') {
       ui.info('Nothing was saved. If this keeps happening, try a lighter model: reo setup → gemini-flash-lite-latest');
     } else if (err.status >= 500) {
-      ui.info('Nothing was saved. Google intermittent 5xx deti hai — 1 minute baad `reo setup` dobara chalाओ.');
+      ui.info('Nothing was saved. Providers return 5xx when they are briefly overloaded — run `reo setup` again in a minute.');
     }
     const saveAnyway = interactive
       ? await ui.confirm('Save anyway? (reo will retry at chat time, but it will likely fail)', { defaultValue: false })
