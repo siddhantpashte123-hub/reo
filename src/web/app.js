@@ -41,6 +41,8 @@ async function api(path, opts = {}) {
   if (!res.ok) {
     const err = new Error(data.error || res.statusText);
     err.hint = data.hint;
+    err.detail = data.detail;
+    err.models = data.models;
     throw err;
   }
   return data;
@@ -869,9 +871,19 @@ async function saveSetup() {
     state.info = await api('/state');
     applyState();
     hideModal('setupModal');
-    toast(`Connected · ${r.verify.ms}ms`, 'ok');
+    if (r.healed) {
+      toast(`"${r.healed.from}" retired → using ${r.healed.to}`, 'ok');
+    } else {
+      toast(`Connected · ${r.verify.ms}ms`, 'ok');
+    }
   } catch (e) {
-    err.innerHTML = `${esc(e.message)}${e.hint ? `<div class="hint" style="color:var(--text-dim);margin-top:6px">${esc(e.hint)}</div>` : ''}`;
+    err.innerHTML =
+      `<strong>${esc(e.message)}</strong>` +
+      (e.detail ? `<div style="color:var(--text-dim);margin-top:6px">provider said: ${esc(e.detail)}</div>` : '') +
+      (e.hint ? `<div style="color:var(--text-dim);margin-top:6px;white-space:pre-line">${esc(e.hint)}</div>` : '') +
+      (Array.isArray(e.models) && e.models.length
+        ? `<div style="margin-top:8px;font-family:var(--mono);font-size:11.5px;color:var(--text-faint)">live: ${e.models.slice(0, 10).map(esc).join(' · ')}</div>`
+        : '');
     err.hidden = false;
   } finally {
     btn.disabled = false;

@@ -57,7 +57,9 @@ reo web --port 8080 --host 0.0.0.0
 reo tunnel 3000                     # kisi bhi port ka public pinggy link
 reo doctor                          # machine + provider health check
 reo status                          # config dekho
-reo model llama-3.3-70b-versatile   # model switch
+reo models                          # list model ids your API key can actually use
+reo heal                            # auto-pick a model that still works (fixes 404s)
+reo model <id>                      # model switch
 reo setup --reset                   # provider/key dobara set karo
 ```
 
@@ -66,6 +68,8 @@ reo setup --reset                   # provider/key dobara set karo
 |---|---|
 | `/setup` | provider / key / model badlo |
 | `/model <id>` | model switch |
+| `/models` | live model list (provider API se) |
+| `/heal` | 404 fix: working model auto-select |
 | `/status` | config, key, tokens |
 | `/ps`, `/logs <id>`, `/kill <id>` | background servers |
 | `/link <port>` | pinggy public link |
@@ -89,6 +93,7 @@ reo setup --reset                   # provider/key dobara set karo
 | `http_request` | apne hi server/API test karna |
 | `todo_write` | multi-step plan track karna |
 | `ask_user` | jab decision block kar raha ho |
+| **auto-heal** | model retire ho jaye (404) → Reo khud working model dhoondh ke switch + save karta hai |
 
 Example flow — *"tic tac toe game banao"*:
 
@@ -240,3 +245,31 @@ deb.nodesource.com, nodejs.org, api.groq.com). Corporate proxy ho to:
 ```bash
 export https_proxy=http://proxy:3128 http_proxy=http://proxy:3128
 ```
+
+
+---
+
+## 11. "Model not available (HTTP 404)" — kya karna hai
+
+Providers models retire karte rehte hain (Groq ne purane Llama ids hata diye).
+Reo ab isko khud handle karta hai:
+
+1. **Automatic** — 404 aaya to Reo live `/models` list se working id chunta hai,
+   switch karta hai, config me save karta hai, phir jawab deta hai:
+   ```
+   ▲ Model "llama-3.3-70b-versatile" is gone — finding one that works…
+   ✔ Switched to "openai/gpt-oss-120b" and saved it for next time.
+   ```
+2. **Manual** — jo ids tumhari key pe live hain:
+   ```bash
+   reo models          # poori list, current model ● marked
+   reo model <id>      # choose
+   reo heal            # ya khud dhoondhne do
+   reo doctor          # provider OK?
+   ```
+3. **Error padho** — Reo ab provider ke asli shabd dikhata hai (*"provider said:
+   The model … does not exist"*), isliye pata chalta hai:
+   - *model … does not exist* → model badlo (`reo models`)
+   - *404 Not Found / html* → base URL galat (should end in `/v1`)
+   - *401/403* → API key galat → `reo setup --reset`
+   - *ECONNREFUSED / fetch failed* → network/proxy → `curl -sI <baseUrl>/models`

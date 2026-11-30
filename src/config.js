@@ -21,7 +21,40 @@ const paths = {
   logs: path.join(HOME, 'logs'),
   bin: path.join(HOME, 'bin'),
   state: path.join(HOME, 'state'),
+  models: path.join(HOME, 'models.json'),
 };
+
+/**
+ * Per-provider memory: last model that actually worked for this key/account.
+ * Survives model id renames and lets Reo self-heal after a 404.
+ */
+function rememberModel(providerId, model) {
+  if (!providerId || !model) return;
+  try {
+    const statePath = paths.models || path.join(HOME, 'models.json');
+    let state = {};
+    try {
+      state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    } catch {
+      state = {};
+    }
+    state[providerId] = { model, at: new Date().toISOString() };
+    fs.mkdirSync(HOME, { recursive: true });
+    fs.writeFileSync(statePath, JSON.stringify(state, null, 2));
+  } catch {
+    /* ignore */
+  }
+}
+
+function lastGoodModel(providerId) {
+  try {
+    const statePath = paths.models || path.join(HOME, 'models.json');
+    const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    return state?.[providerId]?.model || null;
+  } catch {
+    return null;
+  }
+}
 
 function ensureDirs() {
   for (const p of [paths.home, paths.sessions, paths.projects, paths.logs, paths.bin, paths.state]) {
@@ -158,4 +191,6 @@ module.exports = {
   setSecret,
   maskSecret,
   deepMerge,
+  rememberModel,
+  lastGoodModel,
 };

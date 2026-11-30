@@ -119,3 +119,16 @@ test('openai tool schemas are well-formed', () => {
     assert.ok(names.includes(n), 'missing ' + n);
   }
 });
+
+test('rememberModel / lastGoodModel survive restarts', () => {
+  const { rememberModel, lastGoodModel } = require('../src/config');
+  rememberModel('groq', 'openai/gpt-oss-120b');
+  assert.strictEqual(lastGoodModel('groq'), 'openai/gpt-oss-120b');
+  assert.strictEqual(lastGoodModel('nope'), null);
+});
+
+test('groq curated list no longer ships the retired llama-3.1 id', () => {
+  const ids = PROVIDERS.groq.models.map((m) => m.id);
+  assert.ok(!ids.includes('llama-3.1-8b-instant'), 'retired id should be gone');
+  assert.ok(ids.includes('openai/gpt-oss-120b'));
+});

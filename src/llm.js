@@ -9,12 +9,14 @@ const { readConfig, getSecret } = require('./config');
 const { VERSION } = require('./version');
 
 class ReoError extends Error {
-  constructor(message, { hint, status, retryable = false } = {}) {
+  constructor(message, { hint, status, retryable = false, code, detail } = {}) {
     super(message);
     this.name = 'ReoError';
     this.hint = hint;
     this.status = status;
     this.retryable = retryable;
+    this.code = code; // 'model_not_found' | 'bad_base_url' | ...
+    this.detail = detail; // provider's own words
   }
 }
 
@@ -67,18 +69,60 @@ function buildHeaders(client) {
   return h;
 }
 
-function explainHttpError(status, body) {
+/** Pull the provider's own human message out of an error body. */
+function providerMessage(body) {
+  const raw = (body || '').toString();
+  try {
+    const j = JSON.parse(raw);
+    const m =
+      j?.error?.message ||
+      j?.error?.error ||
+      j?.message ||
+      j?.detail ||
+      (Array.isArray(j?.errors) ? j.errors[0]?.message : null);
+    if (m) return String(m);
+  } catch {
+    /* not json */
+  }
+  const cleaned = raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  return cleaned.slice(0, 300);
+}
+
+function explainHttpError(status, body, ctx = {}) {
   const snippet = (body || '').toString().slice(0, 400);
+  const said = providerMessage(body);
+  const model = ctx.model;
+  const providerLabel = ctx.providerLabel || 'the provider';
+
   if (status === 401 || status === 403) {
     return new ReoError(`Provider rejected your API key (HTTP ${status}).`, {
       hint: 'The key may be wrong, expired or missing permissions. Run `reo setup --reset`.',
       status,
+      detail: said,
     });
   }
   if (status === 404) {
-    return new ReoError('Model or endpoint not found (HTTP 404).', {
-      hint: 'Check the model id / base URL. Run `reo setup` to change them.',
+    const modelish = /model|not found in|does not exist|decommission|deprecat|retire|no longer/i.test(said + ' ' + snippet);
+    if (modelish) {
+      return new ReoError(
+        `Model "${model || '?'}" is not available at ${providerLabel} (HTTP 404).`,
+        {
+          hint:
+            'That model id no longer exists (providers retire models often).\n' +
+            'Run `reo models` to list the ids your key can use, then `reo model <id>`.',
+          status,
+          code: 'model_not_found',
+          detail: said,
+        }
+      );
+    }
+    return new ReoError('Endpoint not found (HTTP 404).', {
+      hint:
+        'Your base URL looks wrong — it should end with /v1 (e.g. https://api.groq.com/openai/v1).\n' +
+        'Check with `reo doctor`, or re-run `reo setup`.',
       status,
+      code: 'bad_base_url',
+      detail: said,
     });
   }
   if (status === 429) {
@@ -157,7 +201,10 @@ async function streamChat({ messages, tools, client, signal, onDelta, onReasonin
 
       if (!res.ok) {
         const text = await res.text().catch(() => '');
-        const err = explainHttpError(res.status, text);
+        const err = explainHttpError(res.status, text, {
+          model: client.model,
+          providerLabel: client.provider.label,
+        });
         if (err.retryable && attempt < maxRetries) {
           attempt++;
           await sleep(600 * attempt);
@@ -236,7 +283,12 @@ async function chatOnce({ messages, client, maxTokens = 256, signal }) {
     }),
     signal,
   });
-  if (!res.ok) throw explainHttpError(res.status, await res.text().catch(() => ''));
+  if (!res.ok) {
+    throw explainHttpError(res.status, await res.text().catch(() => ''), {
+      model: client.model,
+      providerLabel: client.provider.label,
+    });
+  }
   const raw = await res.text();
   try {
     const json = JSON.parse(raw);
@@ -255,11 +307,24 @@ async function chatOnce({ messages, client, maxTokens = 256, signal }) {
 
 async function ping(client) {
   const started = Date.now();
-  const out = await chatOnce({
+  let out;
+  try {
+    out = await chatOnce({
     client,
     maxTokens: 8,
-    messages: [{ role: 'user', content: 'Reply with the single word: ok' }],
-  });
+      messages: [{ role: 'user', content: 'Reply with the single word: ok' }],
+    });
+  } catch (err) {
+    if (err instanceof ReoError) throw err;
+    const cause = err?.cause?.code || err?.code || err?.message || 'unknown';
+    throw new ReoError(`Cannot reach ${client.provider.label} (${client.baseUrl}).`, {
+      hint:
+        'Network problem, wrong base URL, or a proxy/firewall blocking outbound 443.\n' +
+        'Test it with: curl -sI ' + client.baseUrl + '/models',
+      code: 'network',
+      detail: String(cause),
+    });
+  }
   return { ok: true, ms: Date.now() - started, sample: out.trim().slice(0, 40) };
 }
 
@@ -278,4 +343,38 @@ async function listRemoteModels(client) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-module.exports = { resolveClient, streamChat, chatOnce, ping, listRemoteModels, ReoError, explainHttpError };
+/**
+ * Find a working model on this account: prefer the provider's curated list,
+ * then whatever /models says exists. Returns { model, source, available }.
+ */
+async function pickWorkingModel(client, { prefer } = {}) {
+  const available = await listRemoteModels(client);
+  const lower = available.map((m) => m.toLowerCase());
+  const has = (id) => lower.includes(String(id).toLowerCase());
+
+  if (prefer && has(prefer)) return { model: prefer, available, source: 'preferred' };
+
+  const curated = (client.provider.models || []).filter((m) => m.id !== 'custom');
+  const exact = curated.filter((m) => has(m.id));
+  if (exact.length) return { model: exact[0].id, available, source: 'curated' };
+
+  // fuzzy: same family as what the user picked (llama-3.3 -> llama)
+  const family = (prefer || client.model || '').split(/[-/:]/)[0].toLowerCase();
+  const fuzzy = available.find((m) => family && m.toLowerCase().includes(family));
+  if (fuzzy) return { model: fuzzy, available, source: 'family' };
+
+  if (available.length) return { model: available[0], available, source: 'first' };
+  return { model: null, available, source: 'none' };
+}
+
+module.exports = {
+  resolveClient,
+  streamChat,
+  chatOnce,
+  ping,
+  listRemoteModels,
+  pickWorkingModel,
+  providerMessage,
+  ReoError,
+  explainHttpError,
+};

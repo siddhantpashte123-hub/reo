@@ -85,3 +85,43 @@ test('chatOnce rejects html responses with a hint', async () => {
   await assert.rejects(() => chatOnce({ client: c, messages: [{ role: 'user', content: 'x' }] }), /unexpected/i);
   s.close();
 });
+
+test('404 with a model message → model_not_found + provider detail', () => {
+  const e = explainHttpError(
+    404,
+    JSON.stringify({ error: { message: 'The model `llama-3.3-70b-versatile` does not exist', code: 'model_not_found' } }),
+    { model: 'llama-3.3-70b-versatile', providerLabel: 'Groq' }
+  );
+  assert.strictEqual(e.code, 'model_not_found');
+  assert.match(e.message, /llama-3\.3-70b-versatile/);
+  assert.match(e.detail, /does not exist/);
+  assert.match(e.hint, /reo models/);
+});
+
+test('404 without a model message → bad_base_url', () => {
+  const e = explainHttpError(404, '<html>404 Not Found</html>', { model: 'x', providerLabel: 'Groq' });
+  assert.strictEqual(e.code, 'bad_base_url');
+  assert.match(e.hint, /\/v1/);
+});
+
+test('pickWorkingModel falls back to a live id and remembers nothing bogus', async () => {
+  const s = await mockServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'openai/gpt-oss-120b' }, { id: 'qwen/qwen3-32b' }] }));
+    });
+  });
+  const { pickWorkingModel } = require('../src/llm');
+  const c = {
+    ...client,
+    baseUrl: `http://127.0.0.1:${s.address().port}/v1`,
+    model: 'llama-3.3-70b-versatile',
+    provider: { id: 'groq', label: 'Groq', models: [{ id: 'llama-3.3-70b-versatile' }] },
+  };
+  const pick = await pickWorkingModel(c, { prefer: 'llama-3.3-70b-versatile' });
+  s.close();
+  assert.ok(pick.model, 'should find some model');
+  assert.notStrictEqual(pick.model, 'llama-3.3-70b-versatile');
+  assert.deepStrictEqual(pick.available.sort(), ['openai/gpt-oss-120b', 'qwen/qwen3-32b']);
+});
