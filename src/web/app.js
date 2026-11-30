@@ -774,7 +774,7 @@ function showUnlock() {
       if (!r.ok) throw new Error('Invalid token');
       location.reload();
     } catch (e) {
-      $('unlockErr').textContent = 'Token galat lag raha hai — dobara try karo.';
+      $('unlockErr').textContent = 'That token looks wrong — please try again.';
       $('unlockErr').hidden = false;
     }
   };
