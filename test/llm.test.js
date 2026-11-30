@@ -373,3 +373,32 @@ test('a provider with a fallback key gets no rate-limit retries (switch instead)
   assert.strictEqual(notices.length, 0, 'must not wait when another key can take over');
   assert.ok(Date.now() - t0 < 2000);
 });
+
+test('model ids are attributed to the right provider', () => {
+  const { modelProvider } = require('../src/llm');
+  assert.strictEqual(modelProvider('gemini-flash-latest'), 'gemini');
+  assert.strictEqual(modelProvider('openai/gpt-oss-120b'), 'groq');
+  assert.strictEqual(modelProvider('qwen/qwen3-coder:free'), 'openrouter');
+  assert.strictEqual(modelProvider('gpt-4o-mini'), 'openai');
+  assert.strictEqual(modelProvider('octo-custom-x'), null);
+});
+
+test('a cross-provider model is rejected before any request is made', () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'reo-mismatch-'));
+  const saved = process.env.REO_HOME;
+  process.env.REO_HOME = home;
+  // re-require so config paths point at the temp home
+  for (const k of Object.keys(require.cache)) if (k.includes('/src/')) delete require.cache[k];
+  const cfg = require('../src/config');
+  const llm = require('../src/llm');
+  cfg.updateConfig({ provider: 'openrouter', model: 'gemini-flash-latest' });
+  cfg.setSecret('OPENROUTER_API_KEY', 'sk-or-x');
+  assert.throws(() => llm.resolveClient(), (e) => e.code === 'provider_mismatch');
+  cfg.updateConfig({ model: 'qwen/qwen3-coder:free' });
+  assert.strictEqual(llm.resolveClient().model, 'qwen/qwen3-coder:free');
+  process.env.REO_HOME = saved;
+  for (const k of Object.keys(require.cache)) if (k.includes('/src/')) delete require.cache[k];
+});

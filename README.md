@@ -430,3 +430,35 @@ aur naya model pehle verify hota hai.)
 - **timeout** → ek retry, phir `did not respond within 20s` + "Nothing was saved"
 - **stream beech me ruk gaya** → `Reply stalled — no data for 40s` (aadha jawab dobara nahi bhejta)
 - rate-limit line ab hamesha round: `▲ Rate limited — retrying in 6s (attempt 1/3)`
+
+
+---
+
+## 16. `HTTP 401 Missing Authentication header` — kyun aata hai
+
+Iska matlab **key hi nahi mili**. Sabse common wajah: config me provider kuch aur
+(`openrouter`) save hai, model kisi aur ka (`gemini-flash-latest`), aur us provider
+ka key `.env` me nahi hai. Purana code chupchaap request bhej deta tha → provider 401 deta.
+
+Ab Reo shuru me hi pakad leta hai:
+
+```
+✖ Config points at openrouter, but no API key is saved for it.
+  That is why the provider answers HTTP 401 (missing authentication header).
+  Fix in one step: reo connect   ·   paste a key, provider + model re-sync automatically
+```
+
+Aur agar model provider se match nahi karta:
+
+```
+✖ Model "gemini-flash-latest" belongs to Google Gemini, but your provider is OpenRouter.
+  Fix it with one command: reo connect
+```
+
+`reo connect` provider badalne par **purana config saaf** kar deta hai (naam/agent/web
+settings rehte hain) — aadha-adhoora mix kabhi nahi bachta.
+
+**Turant fix:**
+```bash
+reo connect                 # key paste karo, sab re-sync ho jayega
+```
